@@ -79,6 +79,10 @@ def recuperar_pk(objeto, atributos):
             else "referencia_nao_resolvida"
         ),
         "codigo": recuperar_propriedade(chave, "Code"),
+        "nome": recuperar_propriedade(chave, "Name"),
+        "constraint_pk": recuperar_propriedade(chave, "ConstraintName"),
+        "object_id": recuperar_propriedade(chave, "ObjectID"),
+        "quantidade_referencias": len(refs),
         "atributos": [
             por_id.get(ref) for ref in refs
         ]
@@ -129,6 +133,9 @@ def recuperar_relacionamentos(raiz, tabelas):
 
         relacionamento = {
             "id_objeto": objeto.get("Id"),
+            "object_id": recuperar_propriedade(objeto, "ObjectID"),
+            "id_tabela_pai": id_pai,
+            "id_tabela_filha": id_filha,
             "nome": recuperar_propriedade(objeto, "Name"),
             "codigo": recuperar_propriedade(objeto, "Code"),
             "constraint_fk": recuperar_propriedade(
@@ -172,6 +179,8 @@ def recuperar_relacionamentos(raiz, tabelas):
             )
 
             relacionamento["atributos"].append({
+                "id_atributo_pai": id_coluna_pai,
+                "id_atributo_filha": id_coluna_filha,
                 "atributo_pai": colunas_pai.get(
                     id_coluna_pai
                 ),
