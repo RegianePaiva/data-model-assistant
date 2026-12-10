@@ -3,7 +3,7 @@
 /* Table: tb_aluno                                              */
 /*==============================================================*/
 create table dbmsensino.tb_aluno (
-    id_aluno serial not null,
+    id_aluno bigserial not null,
     nm_aluno varchar(100) not null,
     constraint pk_tb_aluno primary key (id_aluno)
 );
