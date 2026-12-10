@@ -3,7 +3,7 @@ from pathlib import Path
 import json
 from pglast import parse_sql, ast
 from pglast.enums import ConstrType
-from tipos import normalizar_tipo
+from componentes.tipos import normalizar_tipo
 
 # Identifica a pasta principal do projeto
 BASE_DIR = Path(__file__).resolve().parent
