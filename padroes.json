@@ -1,0 +1,27 @@
+
+{
+    "limite_nome_tabela": 30,
+    "limite_nome_coluna": 30,
+    "prefixos_tabela": [
+        "tb_",
+        "th_",
+        "tl_"
+    ],
+    "prefixos_coluna": [
+        "id_",
+        "nm_",
+        "dt_",
+        "ts_",
+        "qt_",
+        "fl_",
+        "in_",
+        "nu_",
+        "pc_",
+        "md_",
+        "sg_",
+        "sq_",
+        "tx_",
+        "vl_",
+        "cd_"
+    ]
+}
