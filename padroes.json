@@ -24,4 +24,12 @@
         "vl_",
         "cd_"
     ]
+},
+
+"auditoria": {
+    "habilitada": true,
+    "atributos_obrigatorios": [
+        "id_usuario_inclusao",
+        "ts_inclusao"
+    ]
 }
