@@ -34,6 +34,7 @@ def main():
         print(f'ATENÇÃO: {aviso}')
     for item in relatorio['resultados']:
         print(f"[{item['gravidade']}] {item['regra']} | {item['objeto']} | {item['origem']}")
+        print(f"  Propriedade(s): {item['propriedade']}")
         print(f"  {item['mensagem']}")
         if item.get('sugestoes'):
             print('  Alternativas de Code (revisar antes de aplicar):')
