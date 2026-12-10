@@ -168,12 +168,13 @@ def validar_governanca(catalogo_atual, catalogo_base, padroes, prefixos=None, gl
             registrar(regra_tamanho, 'codigo', 'NOTIFICACAO', f'Code com {len(codigo)} caracteres; máximo: {limite}.')
 
         ocorrencias, sugestoes, observacao = analisar_nomenclatura(
-            obj.get('nome'), codigo, limite, glossario, maximo)
+            obj.get('nome'), codigo, limite, glossario, maximo,
+            padroes.get('termos_de_classe', {}) if tipo == 'coluna' else None)
         for item in ocorrencias:
             registrar(item['regra'], item['propriedade'], item['gravidade'], item['mensagem'])
         # Apresenta as alternativas uma única vez por objeto.
         novos_resultados = resultados[inicio_nomenclatura:]
-        alvo = next((r for r in novos_resultados if r['regra'] in (regra_tamanho, 'AD023', 'AD025', 'AD024')), None)
+        alvo = next((r for r in novos_resultados if r['regra'] in (regra_tamanho, 'AD023', 'AD025', 'AD024', 'AD027')), None)
         if alvo is not None and glossario is not None:
             if sugestoes:
                 alvo['sugestoes'] = sugestoes
