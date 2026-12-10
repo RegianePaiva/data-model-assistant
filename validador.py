@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 from pglast import parse_sql, ast
+from pglast.enums import ConstrType
 
 # Identifica a pasta principal do projeto
 BASE_DIR = Path(__file__).resolve().parent
@@ -57,3 +58,69 @@ for comando in parse_sql(sql):
         # Validação do prefixo da coluna
         if not atributo.startswith(PREFIXOS_COLUNA):
             print(f"AD004: Prefixo inválido: {atributo}")
+
+
+# AD005 - Validação de chaves primárias
+
+print("\n--- Validação de chaves primárias ---")
+
+tabelas = {}
+comandos = parse_sql(sql)
+
+for comando in comandos:
+
+    stmt = comando.stmt
+
+    if isinstance(stmt, ast.CreateStmt):
+
+        chave = (
+            stmt.relation.schemaname,
+            stmt.relation.relname
+        )
+
+        tabelas[chave] = False
+
+        for elemento in stmt.tableElts or ():
+
+            # PK declarada na tabela
+            if isinstance(elemento, ast.Constraint):
+                if elemento.contype == ConstrType.CONSTR_PRIMARY:
+                    tabelas[chave] = True
+
+            # PK declarada na coluna
+            if isinstance(elemento, ast.ColumnDef):
+                for constraint in elemento.constraints or ():
+                    if constraint.contype == ConstrType.CONSTR_PRIMARY:
+                        tabelas[chave] = True
+
+# Identifica PKs declaradas por ALTER TABLE
+for comando in comandos:
+
+    stmt = comando.stmt
+
+    if isinstance(stmt, ast.AlterTableStmt):
+
+        chave = (
+            stmt.relation.schemaname,
+            stmt.relation.relname
+        )
+
+        for alteracao in stmt.cmds or ():
+
+            constraint = alteracao.def_
+
+            if isinstance(constraint, ast.Constraint):
+
+                if constraint.contype == ConstrType.CONSTR_PRIMARY:
+                    if chave in tabelas:
+                        tabelas[chave] = True
+
+# Exibe o resultado das validações
+for (schema, nome), possui_pk in tabelas.items():
+
+    tabela = f"{schema}.{nome}" if schema else nome
+
+    if possui_pk:
+        print(f"OK: {tabela} possui chave primária")
+    else:
+        print(f"AD005: {tabela} não possui chave primária")
