@@ -1,4 +1,3 @@
-
 {
     "limite_nome_tabela": 30,
     "limite_nome_coluna": 30,
@@ -23,14 +22,21 @@
         "tx_",
         "vl_",
         "cd_"
-    ]
-,
-
-"auditoria": {
-    "habilitada": true,
-    "atributos_obrigatorios": [
-        "id_usuario_inclusao",
-        "ts_inclusao"
-    ]
-}
+    ],
+    "auditoria": {
+        "habilitada": true,
+        "atributos_obrigatorios": [
+            "id_usuario_inclusao",
+            "ts_inclusao"
+        ]
+    },
+    "termos_de_classe": {
+        "data": [
+            "dt",
+            "ts"
+        ],
+        "nome": [
+            "nm"
+        ]
+    }
 }
