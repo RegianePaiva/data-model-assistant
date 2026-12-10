@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+.env
+*.pyc
+
+# Arquivos de modelagem
+modelos/
+*.pdm
+*.pdb
+
+# Relatórios gerados
+relatorios/

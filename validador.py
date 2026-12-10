@@ -5,7 +5,7 @@ from pglast import parse_sql, ast
 from pglast.enums import ConstrType
 from componentes.tipos import normalizar_tipo
 from componentes.auditoria import validar_auditoria
-
+from pglast.parser import ParseError
 
 
 # Identifica a pasta principal do projeto
@@ -14,8 +14,20 @@ BASE_DIR = Path(__file__).resolve().parent
 # Carrega os padrões de administração de dados
 arquivo_padroes = BASE_DIR / "padroes.json"
 
-with arquivo_padroes.open(encoding="utf-8") as arquivo:
-    padroes = json.load(arquivo)
+try:
+    with arquivo_padroes.open(encoding="utf-8") as arquivo:
+        padroes = json.load(arquivo)
+
+except FileNotFoundError:
+    print("CFG001: Arquivo padroes.json não encontrado.")
+    raise SystemExit(1)
+
+except json.JSONDecodeError as erro:
+    print("CFG002: Arquivo JSON inválido.")
+    print(f"Linha: {erro.lineno}")
+    print(f"Coluna: {erro.colno}")
+    print(f"Detalhe: {erro.msg}")
+    raise SystemExit(1)
 
 # Recupera as regras de validação
 LIMITE_TABELA = padroes["limite_nome_tabela"]
@@ -26,10 +38,21 @@ PREFIXOS_COLUNA = tuple(padroes["prefixos_coluna"])
 
 # Carrega a DDL
 arquivo_sql = BASE_DIR / "modelo.sql"
-sql = arquivo_sql.read_text(encoding="utf-8")
+try:
+    sql = arquivo_sql.read_text(encoding="utf-8")
+    comandos = parse_sql(sql)
+
+except FileNotFoundError:
+    print("SQL001: Arquivo SQL não encontrado.")
+    raise SystemExit(1)
+
+except ParseError as erro:
+    print("SQL002: Erro de sintaxe na DDL.")
+    print(f"Detalhe: {erro}")
+    raise SystemExit(1)
 
 # Interpreta os comandos SQL
-for comando in parse_sql(sql):
+for comando in comandos:
 
     tabela = comando.stmt
 
@@ -69,7 +92,7 @@ for comando in parse_sql(sql):
 print("\n--- Validação de chaves primárias ---")
 
 tabelas = {}
-comandos = parse_sql(sql)
+
 
 for comando in comandos:
 
