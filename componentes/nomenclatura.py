@@ -12,7 +12,7 @@ def normalizar_nome(valor):
     return re.sub(r'\s+', '_', sem_acento.lower().strip())
 
 
-def _segmentar(nome, glossario):
+def _segmentar(nome, glossario, termo_tecnico=None):
     termos = glossario.get('termos', {})
     if not isinstance(termos, dict):
         raise ValueError('O glossário deve conter um objeto termos.')
@@ -39,6 +39,10 @@ def _segmentar(nome, glossario):
     while i < len(partes):
         p = partes[i]
         if i == 0 and p in PREFIXOS:
+            segmentos.append((p, None, False, False, ()))
+            i += 1
+            continue
+        if i == 1 and p == termo_tecnico:
             segmentos.append((p, None, False, False, ()))
             i += 1
             continue
@@ -120,7 +124,24 @@ def _comparar(segmentos, codigo):
     return estados.get(len(partes))
 
 
-def analisar_nomenclatura(nome, codigo, limite, glossario, maximo=5):
+def _revisar_termo_classe(valor, mapa):
+    """Reconhece apenas o termo imediatamente após um prefixo de coluna."""
+    if not isinstance(valor, str):
+        return valor, None, None
+    partes = normalizar_nome(valor).split('_')
+    if len(partes) < 2 or partes[0] not in PREFIXOS - {'tb', 'th', 'tl'}:
+        return valor, None, None
+    prefixo, termo = partes[:2]
+    if termo not in mapa:
+        return valor, None, None
+    if prefixo not in mapa[termo]:
+        return valor, termo, 'divergente'
+    if len(partes) < 3 or not FORMATO.fullmatch('_'.join(partes)):
+        return valor, termo, 'sem_complemento'
+    return '_'.join([prefixo] + partes[2:]), termo, 'redundante'
+
+
+def analisar_nomenclatura(nome, codigo, limite, glossario, maximo=5, termos_classe=None):
     """Devolve ocorrências e até K sugestões, sem inventar termos."""
     ocorrencias = []
     def add(regra, prop, gravidade, mensagem):
@@ -131,17 +152,35 @@ def analisar_nomenclatura(nome, codigo, limite, glossario, maximo=5):
                 add(regra, prop, 'REQUER_ANALISE', 'Name ausente no catálogo.')
         elif not FORMATO.fullmatch(valor):
             add(regra, prop, 'NOTIFICACAO', f'{rotulo} deve usar minúsculas ASCII, dígitos e underscore, sem espaços ou acentos.')
+    mapa = termos_classe or {}
+    nome_original, codigo_original = nome, codigo
+    nome, termo_nome, estado_nome = _revisar_termo_classe(nome, mapa)
+    codigo, termo_codigo, estado_codigo = _revisar_termo_classe(codigo, mapa)
+    for prop, termo, estado, corrigido in (
+            ('nome', termo_nome, estado_nome, nome),
+            ('codigo', termo_codigo, estado_codigo, codigo)):
+        if estado == 'redundante':
+            add('AD027', prop, 'NOTIFICACAO',
+                f'Termo {termo} repete o significado do prefixo. Revisar a nomenclatura: {corrigido}.')
+        elif estado == 'divergente':
+            add('AD027', prop, 'REQUER_ANALISE',
+                f'Termo {termo} sugere a classe {", ".join(mapa[termo])}; conferir o conceito e o Data Type antes de alterar o prefixo.')
+        elif estado == 'sem_complemento':
+            add('AD027', prop, 'REQUER_ANALISE',
+                f'Termo {termo} repete a classe sem complemento seguro; revisar o conceito.')
     if glossario is None or not isinstance(nome, str) or not nome.strip():
         return ocorrencias, [], 'Name ou glossário indisponível; não é seguro reconstruir o Code.'
     completo = normalizar_nome(nome)
     if not FORMATO.fullmatch(completo):
         return ocorrencias, [], 'Name não pode ser normalizado com segurança.'
-    segmentos, desconhecidos, abreviados = _segmentar(completo, glossario)
+    segmentos, desconhecidos, abreviados = _segmentar(completo, glossario, termo_nome if estado_nome in ('divergente', 'sem_complemento') else None)
     if desconhecidos:
         add('AD026', 'nome', 'REQUER_ANALISE', 'Termos não cadastrados: ' + ', '.join(desconhecidos) + '.')
     if abreviados:
         add('AD024', 'nome', 'NOTIFICACAO', 'Name contém possíveis abreviações: ' + ', '.join(abreviados) + '. Confirmar os termos por extenso.')
         return ocorrencias, [], 'Name possivelmente abreviado; confirmar o conceito completo antes de sugerir Code.'
+    if any(e in ('divergente', 'sem_complemento') for e in (estado_nome, estado_codigo)):
+        return ocorrencias, [], 'Confirmar o significado e a classe antes de sugerir Code.'
     atual = normalizar_nome(codigo) if isinstance(codigo, str) else ''
     comparacao = _comparar(segmentos, atual)
     if comparacao is None:
@@ -154,16 +193,16 @@ def analisar_nomenclatura(nome, codigo, limite, glossario, maximo=5):
             add('AD025', 'nome_codigo', 'NOTIFICACAO', 'Abreviações rejeitadas para o conceito: ' + ', '.join(f'{r} ({o})' for o,r in rejeicoes) + '.')
         if reducoes and len(completo) <= limite:
             add('AD025', 'nome_codigo', 'NOTIFICACAO', 'Name completo cabe no limite; verificar abreviação desnecessária ou exceção autorizada.')
-    precisa = len(completo) > limite or completo != atual or codigo != atual
+    precisa = len(completo) > limite or completo != atual or codigo_original != atual
     if not precisa:
         return ocorrencias, [], None
     if len(completo) <= limite:
-        if comparacao is not None and not any(comparacao) and codigo == atual:
+        if comparacao is not None and not any(comparacao) and codigo_original == atual:
             return ocorrencias, [], None
         candidatos = [{'codigo': completo, 'tamanho': len(completo), 'substituicoes': []}]
     else:
         candidatos = _sugestoes(segmentos, limite, maximo)
-    candidatos = [c for c in candidatos if c['codigo'] != codigo]
+    candidatos = [c for c in candidatos if c['codigo'] != codigo_original]
     return ocorrencias, candidatos, None if candidatos else 'Nenhuma alternativa segura adicional dentro do limite com o glossário atual.'
 
 
