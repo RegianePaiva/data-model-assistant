@@ -7,6 +7,7 @@ ALIASES = {
     'bigint': 'int8', 'bigserial': 'int8', 'serial8': 'int8',
     'boolean': 'bool', 'character varying': 'varchar', 'character': 'char',
     'decimal': 'numeric', 'double precision': 'float8', 'real': 'float4',
+    'float': 'float8', 'bpchar': 'char', 'postgis geometry': 'geometry',
     'timestamp without time zone': 'timestamp',
     'timestamp with time zone': 'timestamptz',
     'time without time zone': 'time', 'time with time zone': 'timetz',
@@ -16,22 +17,41 @@ TIPOS_NATIVOS = set(ALIASES.values()) | {
     'bytea', 'uuid', 'json', 'jsonb', 'xml', 'interval', 'money', 'bit',
     'bit varying', 'varbit', 'inet', 'cidr', 'macaddr', 'macaddr8',
     'point', 'line', 'lseg', 'box', 'path', 'polygon', 'circle', 'oid',
-    'tsvector', 'tsquery', 'name', 'bpchar', 'citext',
+    'tsvector', 'tsquery', 'name', 'citext', 'geometry', 'geography',
 }
 
 
 def normalizar_datatype(tipo):
+    """Normaliza famílias de tipos para AD019, sem validar sintaxe SQL."""
     if not isinstance(tipo, str):
         return ''
     tipo = re.sub(r'\s+', ' ', tipo.strip().lower())
-    tipo = re.sub(r'\(\s*\d+(?:\s*,\s*[-+]?\d+)?\s*\)', '', tipo)
-    tipo = re.sub(r'\s+', ' ', tipo).strip()
     if tipo.startswith('pg_catalog.'):
         tipo = tipo[len('pg_catalog.'):]
+
+    # Arrays não são equivalentes ao tipo escalar.
     sufixo = ''
     while re.search(r'\[\s*\d*\s*\]$', tipo):
         tipo = re.sub(r'\s*\[\s*\d*\s*\]$', '', tipo).strip()
         sufixo += '[]'
+
+    # FLOAT(p) precisa ser interpretado antes de remover a precisão.
+    float_p = re.fullmatch(r'float\s*\(\s*(\d+)\s*\)', tipo)
+    if float_p:
+        precisao = int(float_p.group(1))
+        if 1 <= precisao <= 24:
+            return 'float4' + sufixo
+        if 25 <= precisao <= 53:
+            return 'float8' + sufixo
+        return tipo + sufixo
+
+    # PostGIS: o subtipo espacial e o SRID são validados separadamente.
+    if re.fullmatch(r'(?:postgis )?(?:geometry|geography)\s*\(\s*[a-z][a-z0-9_]*\s*(?:,\s*[+-]?\d+\s*)?\)', tipo):
+        return ('geography' if 'geography' in tipo.split('(')[0] else 'geometry') + sufixo
+
+    # Comprimento e precisão não fazem parte da comparação de famílias.
+    tipo = re.sub(r'\(\s*\d+(?:\s*,\s*[-+]?\d+)?\s*\)', '', tipo)
+    tipo = re.sub(r'\s+', ' ', tipo).strip()
     return ALIASES.get(tipo, tipo) + sufixo
 
 
@@ -74,105 +94,3 @@ def validar_governanca(catalogo_atual, catalogo_base, padroes, prefixos=None):
     base, duplicados_base = _indexar(catalogo_base) if catalogo_base is not None else ({}, set())
     avisos = []
     if catalogo_base is not None and not (indice_atual.keys() & base.keys()):
-        avisos.append('Sem ObjectIDs em comum: comparação desativada. Confira a linha de base.')
-        catalogo_base = None
-    if duplicados_atual or duplicados_base:
-        avisos.append('ObjectIDs repetidos: origem indeterminada para os objetos afetados.')
-    if catalogo_base is not None and any(not obj.get('object_id') for _, obj, _ in _objetos(catalogo_base)):
-        avisos.append('Linha de base sem ObjectID em alguns objetos: novos objetos podem ter origem indeterminada.')
-        base_incompleta = True
-    else:
-        base_incompleta = False
-    prefixos = prefixos or {}
-    mapa = prefixos.get('tipos_por_prefixo', {})
-    if not isinstance(mapa, dict):
-        raise ValueError('tipos_por_prefixo deve ser um objeto JSON.')
-    permitidos = {}
-    for prefixo, tipos in mapa.items():
-        if not isinstance(tipos, list) or not tipos or any(not isinstance(t, str) or not t.strip() for t in tipos):
-            raise ValueError(f'Lista de tipos inválida para o prefixo {prefixo}.')
-        permitidos[prefixo.lower().rstrip('_')] = {normalizar_datatype(t) for t in tipos}
-    if not permitidos:
-        avisos.append('AD019 sem configuração de tipos: nenhuma coluna será validada por esta regra.')
-    resultados = []
-    sem_regra_tipo = {}
-    totais_tipo = {'avaliadas': 0, 'sem_regra': 0, 'requer_analise': 0}
-    novos = 0
-    regras_comentario = padroes.get('comentario_obrigatorio', {})
-    gravidades = padroes.get('gravidade_regras', {})
-
-    for tipo, obj, caminho in atuais:
-        identidade = obj.get('object_id')
-        chave = (tipo, identidade.strip().lower()) if isinstance(identidade, str) and identidade.strip() else None
-        anterior = base.get(chave)
-        if catalogo_base is None:
-            origem = 'NAO_COMPARADO'
-        elif chave is None or chave in duplicados_atual or chave in duplicados_base:
-            origem = 'INDETERMINADO'
-        elif anterior is None:
-            origem = 'INDETERMINADO' if base_incompleta else 'NOVO'
-        else:
-            origem = 'EXISTENTE'
-        if origem == 'NOVO':
-            novos += 1
-
-        def registrar(regra, prop, gravidade, mensagem):
-            contexto = origem
-            if origem == 'EXISTENTE':
-                if prop not in anterior or prop not in obj:
-                    contexto = 'INDETERMINADO'
-                else:
-                    contexto = 'LEGADO' if _valor(anterior, prop) == _valor(obj, prop) else 'ALTERADO'
-            if gravidade != 'REQUER_ANALISE':
-                gravidade = gravidades.get(regra, gravidade)
-                if gravidade not in ('ERRO', 'NOTIFICACAO', 'REQUER_ANALISE'):
-                    raise ValueError(f'Gravidade inválida para {regra}: {gravidade}')
-            resultados.append({'regra': regra, 'objeto': caminho, 'propriedade': prop,
-                               'gravidade': gravidade, 'origem': contexto, 'mensagem': mensagem})
-
-        codigo = obj.get('codigo')
-        regra_tamanho = 'AD001' if tipo == 'tabela' else 'AD002'
-        limite = padroes['limite_nome_tabela' if tipo == 'tabela' else 'limite_nome_coluna']
-        if not isinstance(codigo, str) or not codigo.strip():
-            registrar(regra_tamanho, 'codigo', 'REQUER_ANALISE', 'Code ausente ou inválido no catálogo.')
-        elif len(codigo) > limite:
-            registrar(regra_tamanho, 'codigo', 'NOTIFICACAO', f'Code com {len(codigo)} caracteres; máximo: {limite}.')
-
-        if regras_comentario.get(tipo, True):
-            regra = 'AD010' if tipo == 'tabela' else 'AD014'
-            if 'comentario' not in obj or (obj['comentario'] is not None and not isinstance(obj['comentario'], str)):
-                registrar(regra, 'comentario', 'REQUER_ANALISE', 'Propriedade Comment não disponível no catálogo.')
-            elif not (obj['comentario'] or '').strip():
-                registrar(regra, 'comentario', 'NOTIFICACAO', 'Comentário obrigatório não preenchido.')
-
-        if tipo == 'tabela':
-            pk = obj.get('chave_primaria')
-            if isinstance(pk, dict) and pk.get('situacao') == 'nao_declarada':
-                registrar('AD005', 'chave_primaria', 'ERRO', 'Tabela sem chave primária declarada.')
-            elif not isinstance(pk, dict) or pk.get('situacao') != 'identificada' or not pk.get('atributos'):
-                registrar('AD005', 'chave_primaria', 'REQUER_ANALISE', 'PK não pôde ser confirmada pelo interpretador.')
-            continue
-
-        prefixo = codigo.lower().split('_', 1)[0] if isinstance(codigo, str) and '_' in codigo else '(sem prefixo)'
-        if prefixo not in permitidos:
-            totais_tipo['sem_regra'] += 1
-            sem_regra_tipo[prefixo] = sem_regra_tipo.get(prefixo, 0) + 1
-            continue
-        bruto = obj.get('tipo')
-        datatype = normalizar_datatype(bruto)
-        tipos = permitidos[prefixo]
-        if not datatype:
-            totais_tipo['requer_analise'] += 1
-            registrar('AD019', 'tipo', 'REQUER_ANALISE', 'Data Type não disponível no catálogo.')
-        elif datatype in tipos:
-            totais_tipo['avaliadas'] += 1
-        elif datatype.replace('[]', '') not in TIPOS_NATIVOS:
-            totais_tipo['requer_analise'] += 1
-            registrar('AD019', 'tipo', 'REQUER_ANALISE', f'Tipo {bruto} não reconhecido (pode ser domínio ou tipo personalizado).')
-        else:
-            totais_tipo['avaliadas'] += 1
-            registrar('AD019', 'tipo', 'ERRO', f'Prefixo {prefixo}_ com Data Type {bruto}; esperado: {", ".join(sorted(tipos))}.')
-
-    return {'objetos_analisados': len(atuais), 'objetos_novos': novos if catalogo_base is not None else None,
-            'resultados': resultados, 'avisos': avisos, 'cobertura_datatype': totais_tipo,
-            'prefixos_sem_regra': sem_regra_tipo}
