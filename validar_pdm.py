@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 from componentes.governanca import validar_governanca
 from componentes.glossario import carregar_glossario
+from componentes.relatorio_excel import exportar_excel
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -56,6 +57,15 @@ def main():
     print(f"AD019 - Tipos que requerem análise: {cobertura['requer_analise']}")
     if relatorio['prefixos_sem_regra']:
         print('Prefixos sem regra: ' + ', '.join(f'{p}: {n}' for p, n in sorted(relatorio['prefixos_sem_regra'].items())))
+    try:
+        destino = exportar_excel(relatorio, atual, BASE_DIR / 'relatorios')
+        print(f'Relatório Excel: {destino}')
+    except ImportError:
+        print('Excel não gerado: instale openpyxl com python -m pip install openpyxl.')
+        return 2
+    except (OSError, ValueError) as erro:
+        print(f'Excel não gerado: {erro}')
+        return 2
     return 1 if any(item['gravidade'] == 'ERRO' for item in relatorio['resultados']) else 0
 
 
