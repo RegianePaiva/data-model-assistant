@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 from componentes.governanca import validar_governanca
+from componentes.glossario import carregar_glossario
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -19,7 +20,11 @@ def main():
         padroes = carregar_json(BASE_DIR / 'padroes.json')
         caminho_prefixos = BASE_DIR / 'config_local' / 'prefixos.json'
         prefixos = carregar_json(caminho_prefixos) if caminho_prefixos.exists() else {}
-        relatorio = validar_governanca(atual, base, padroes, prefixos)
+        caminho_glossario = BASE_DIR / 'config_local' / 'glossario.json'
+        glossario = carregar_glossario(caminho_glossario) if caminho_glossario.exists() else None
+        relatorio = validar_governanca(atual, base, padroes, prefixos, glossario)
+        if glossario is None:
+            relatorio['avisos'].append('Glossário não encontrado: sugestões de Code desativadas.')
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as erro:
         print(f'PDM003: Não foi possível validar o modelo: {erro}')
         return 2
@@ -30,6 +35,12 @@ def main():
     for item in relatorio['resultados']:
         print(f"[{item['gravidade']}] {item['regra']} | {item['objeto']} | {item['origem']}")
         print(f"  {item['mensagem']}")
+        if item.get('sugestao'):
+            sugestao = item['sugestao']
+            print(f"  Sugestão de Code: {sugestao['codigo']} ({sugestao['tamanho']} caracteres; revisar antes de aplicar).")
+            print("  Abreviações: " + ", ".join(f"{t['termo']} -> {t['abreviatura']}" for t in sugestao['substituicoes']))
+        elif item.get('observacao_sugestao'):
+            print(f"  {item['observacao_sugestao']}")
     print(f"\nObjetos analisados: {relatorio['objetos_analisados']}")
     novos = relatorio['objetos_novos']
     print(f"Objetos novos: {novos if novos is not None else 'não comparado'}")

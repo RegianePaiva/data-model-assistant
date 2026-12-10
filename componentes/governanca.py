@@ -1,5 +1,6 @@
 """Validação de governança do PDM, independente do estado do legado."""
 import re
+from .nomenclatura import sugerir_codigo
 
 ALIASES = {
     'smallint': 'int2', 'smallserial': 'int2', 'serial2': 'int2',
@@ -87,7 +88,7 @@ def _valor(obj, prop):
     return valor
 
 
-def validar_governanca(catalogo_atual, catalogo_base, padroes, prefixos=None):
+def validar_governanca(catalogo_atual, catalogo_base, padroes, prefixos=None, glossario=None):
     """Aplica regras ao modelo inteiro; baseline serve apenas de contexto."""
     atuais = list(_objetos(catalogo_atual))
     indice_atual, duplicados_atual = _indexar(catalogo_atual)
@@ -157,6 +158,12 @@ def validar_governanca(catalogo_atual, catalogo_base, padroes, prefixos=None):
             registrar(regra_tamanho, 'codigo', 'REQUER_ANALISE', 'Code ausente ou inválido no catálogo.')
         elif len(codigo) > limite:
             registrar(regra_tamanho, 'codigo', 'NOTIFICACAO', f'Code com {len(codigo)} caracteres; máximo: {limite}.')
+            if glossario is not None:
+                sugestao = sugerir_codigo(codigo, limite, glossario)
+                if sugestao:
+                    resultados[-1]['sugestao'] = sugestao
+                else:
+                    resultados[-1]['observacao_sugestao'] = 'Não foi possível obter um Code dentro do limite com as abreviações disponíveis.'
 
         if regras_comentario.get(tipo, True):
             regra = 'AD010' if tipo == 'tabela' else 'AD014'
