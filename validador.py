@@ -138,6 +138,69 @@ def nome_completo(relacao):
     return relacao.relname
 
 
+# Equivalência dos tipos inteiros do PostgreSQL
+
+TIPOS_EQUIVALENTES = {
+    "smallint": "int2",
+    "smallserial": "int2",
+    "serial2": "int2",
+    "integer": "int4",
+    "int": "int4",
+    "serial": "int4",
+    "serial4": "int4",
+    "bigint": "int8",
+    "bigserial": "int8",
+    "serial8": "int8"
+}
+
+
+def normalizar_tipo(coluna):
+
+    partes = [
+        item.sval
+        for item in coluna.typeName.names
+    ]
+
+    tipo = partes[-1]
+
+    # Nesta etapa, analisamos apenas tipos
+    # inteiros nativos e não arrays ou domínios.
+    if len(partes) > 1 and partes[:-1] != ["pg_catalog"]:
+        return None
+
+    if coluna.typeName.arrayBounds:
+        return None
+
+    tipo = TIPOS_EQUIVALENTES.get(tipo, tipo)
+
+    if tipo in ("int2", "int4", "int8"):
+        return tipo
+
+    return None
+
+
+# Catálogo dos atributos existentes no modelo
+
+catalogo = {}
+
+for comando in comandos:
+
+    stmt = comando.stmt
+
+    if isinstance(stmt, ast.CreateStmt):
+
+        tabela = nome_completo(stmt.relation)
+
+        catalogo[tabela] = {}
+
+        for coluna in stmt.tableElts or ():
+
+            if isinstance(coluna, ast.ColumnDef):
+
+                catalogo[tabela][coluna.colname] = (
+                    normalizar_tipo(coluna)
+                )
+
 def exibir_fk(origem, constraint, coluna=None):
 
     if constraint.contype != ConstrType.CONSTR_FOREIGN:
@@ -163,6 +226,30 @@ def exibir_fk(origem, constraint, coluna=None):
     print(f"Colunas FK: {', '.join(colunas_fk)}")
     print(f"Tabela destino: {destino}")
     print(f"Colunas referenciadas: {', '.join(colunas_pk) or 'Implícitas'}")
+
+
+    # AD006 - Padronização dos tipos de dados
+
+    if not colunas_pk or len(colunas_fk) != len(colunas_pk):
+        print("AD006: Validação não realizada")
+        return
+
+    for fk, pk in zip(colunas_fk, colunas_pk):
+
+        tipo_fk = catalogo.get(origem, {}).get(fk)
+        tipo_pk = catalogo.get(destino, {}).get(pk)
+
+        if tipo_fk is None or tipo_pk is None:
+            print("AD006: Tipo não avaliado")
+            continue
+
+        print(f"Tipo FK: {tipo_fk}")
+        print(f"Tipo referenciado: {tipo_pk}")
+
+        if tipo_fk == tipo_pk:
+            print("OK: Tipos padronizados")
+        else:
+            print("AD006: Divergência entre os tipos")
 
 
 for comando in comandos:
