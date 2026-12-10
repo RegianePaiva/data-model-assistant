@@ -5,6 +5,8 @@
 create table dbmsensino.tb_aluno (
     id_aluno bigserial not null,
     nm_aluno varchar(100) not null,
+    id_usuario_inclusao int4 not null,
+ts_inclusao timestamp not null
     constraint pk_tb_aluno primary key (id_aluno)
 );
 
