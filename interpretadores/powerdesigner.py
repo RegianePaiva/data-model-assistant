@@ -84,6 +84,122 @@ def recuperar_pk(objeto, atributos):
         ]
     }
 
+
+def recuperar_ref(objeto, caminho):
+    """Recupera o identificador de uma referência XML."""
+
+    elemento = objeto.find(caminho)
+
+    if elemento is not None:
+        return elemento.get("Ref")
+
+    return None
+
+
+def recuperar_relacionamentos(raiz, tabelas):
+    """Recupera os relacionamentos do modelo físico."""
+
+    relacionamentos = []
+
+    # Indexa as tabelas pelos identificadores internos
+    tabelas_por_id = {
+        tabela["id_objeto"]: tabela
+        for tabela in tabelas
+    }
+
+    # Percorre os relacionamentos do PDM
+    for objeto in raiz.iter():
+
+        if nome_tag(objeto) != "Reference":
+            continue
+
+        if "Id" not in objeto.attrib:
+            continue
+
+        id_pai = recuperar_ref(
+            objeto, "./{*}ParentTable/{*}Table"
+        )
+
+        id_filha = recuperar_ref(
+            objeto, "./{*}ChildTable/{*}Table"
+        )
+
+        pai = tabelas_por_id.get(id_pai, {})
+        filha = tabelas_por_id.get(id_filha, {})
+
+        relacionamento = {
+            "id_objeto": objeto.get("Id"),
+            "nome": recuperar_propriedade(objeto, "Name"),
+            "codigo": recuperar_propriedade(objeto, "Code"),
+            "constraint_fk": recuperar_propriedade(
+                objeto, "ForeignKeyConstraintName"
+            ),
+            "tabela_pai": pai.get("codigo"),
+            "tabela_filha": filha.get("codigo"),
+            "cardinalidade": recuperar_propriedade(
+                objeto, "Cardinality"
+            ),
+            "regra_exclusao": recuperar_propriedade(
+                objeto, "DeleteConstraint"
+            ),
+            "regra_atualizacao": recuperar_propriedade(
+                objeto, "UpdateConstraint"
+            ),
+            "atributos": []
+        }
+
+        colunas_pai = {
+            coluna["id_objeto"]: coluna["codigo"]
+            for coluna in pai.get("atributos", [])
+        }
+
+        colunas_filha = {
+            coluna["id_objeto"]: coluna["codigo"]
+            for coluna in filha.get("atributos", [])
+        }
+
+        # Recupera os atributos do relacionamento
+        for join in objeto.findall(
+            "./{*}Joins/{*}ReferenceJoin"
+        ):
+
+            id_coluna_pai = recuperar_ref(
+                join, "./{*}Object1/{*}Column"
+            )
+
+            id_coluna_filha = recuperar_ref(
+                join, "./{*}Object2/{*}Column"
+            )
+
+            relacionamento["atributos"].append({
+                "atributo_pai": colunas_pai.get(
+                    id_coluna_pai
+                ),
+                "atributo_filha": colunas_filha.get(
+                    id_coluna_filha
+                )
+            })
+
+        resolvido = (
+            relacionamento["tabela_pai"]
+            and relacionamento["tabela_filha"]
+            and relacionamento["atributos"]
+            and all(
+                item["atributo_pai"]
+                and item["atributo_filha"]
+                for item in relacionamento["atributos"]
+            )
+        )
+
+        relacionamento["situacao"] = (
+            "identificado" if resolvido
+            else "referencia_nao_resolvida"
+        )
+
+        relacionamentos.append(relacionamento)
+
+    return relacionamentos
+
 def ler_modelo(arquivo_pdm):
 
     arvore = ET.parse(arquivo_pdm)
@@ -151,6 +267,12 @@ def ler_modelo(arquivo_pdm):
     # Adiciona a tabela ao catálogo
         catalogo["tabelas"].append(tabela)
 
+    # Recupera os relacionamentos do modelo
+    catalogo["relacionamentos"] = recuperar_relacionamentos(
+        raiz,
+        catalogo["tabelas"]
+    )
+
     return catalogo
 
 
@@ -188,6 +310,10 @@ if __name__ == "__main__":
         print("\n--- Catálogo de metadados ---")
         print(f"Total de tabelas: {total_tabelas}")
         print(f"Total de atributos: {total_atributos}")
+        print(
+        f"Total de relacionamentos: "
+        f"{len(catalogo['relacionamentos'])}"
+)
         print(f"Catálogo gerado: {destino}")
 
     except FileNotFoundError:
