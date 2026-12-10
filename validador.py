@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 from pglast import parse_sql, ast
 from pglast.enums import ConstrType
+from tipos import normalizar_tipo
 
 # Identifica a pasta principal do projeto
 BASE_DIR = Path(__file__).resolve().parent
@@ -136,47 +137,6 @@ def nome_completo(relacao):
         return f"{relacao.schemaname}.{relacao.relname}"
 
     return relacao.relname
-
-
-# Equivalência dos tipos inteiros do PostgreSQL
-
-TIPOS_EQUIVALENTES = {
-    "smallint": "int2",
-    "smallserial": "int2",
-    "serial2": "int2",
-    "integer": "int4",
-    "int": "int4",
-    "serial": "int4",
-    "serial4": "int4",
-    "bigint": "int8",
-    "bigserial": "int8",
-    "serial8": "int8"
-}
-
-
-def normalizar_tipo(coluna):
-
-    partes = [
-        item.sval
-        for item in coluna.typeName.names
-    ]
-
-    tipo = partes[-1]
-
-    # Nesta etapa, analisamos apenas tipos
-    # inteiros nativos e não arrays ou domínios.
-    if len(partes) > 1 and partes[:-1] != ["pg_catalog"]:
-        return None
-
-    if coluna.typeName.arrayBounds:
-        return None
-
-    tipo = TIPOS_EQUIVALENTES.get(tipo, tipo)
-
-    if tipo in ("int2", "int4", "int8"):
-        return tipo
-
-    return None
 
 
 # Catálogo dos atributos existentes no modelo
