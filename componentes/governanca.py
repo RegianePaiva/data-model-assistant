@@ -174,16 +174,19 @@ def validar_governanca(catalogo_atual, catalogo_base, padroes, prefixos=None, gl
             registrar(item['regra'], item['propriedade'], item['gravidade'], item['mensagem'])
         # Agrupa somente AD027 iguais no mesmo objeto e com a mesma origem.
         agrupadas = {}
+        unicas = []
         for item in resultados[inicio_nomenclatura:]:
             if item['regra'] != 'AD027':
+                unicas.append(item)
                 continue
             chave_grupo = (item['gravidade'], item['origem'], item['mensagem'])
             anterior_grupo = agrupadas.get(chave_grupo)
             if anterior_grupo is None:
                 agrupadas[chave_grupo] = item
+                unicas.append(item)
             else:
                 anterior_grupo['propriedade'] += ', ' + item['propriedade']
-                resultados.remove(item)
+        resultados[inicio_nomenclatura:] = unicas
         # Apresenta as alternativas uma única vez por objeto.
         novos_resultados = resultados[inicio_nomenclatura:]
         alvo = next((r for r in novos_resultados if r['regra'] in (regra_tamanho, 'AD023', 'AD025', 'AD024', 'AD027')), None)
