@@ -1,6 +1,6 @@
 """Validação de governança do PDM, independente do estado do legado."""
 import re
-from .nomenclatura import sugerir_codigo
+from .nomenclatura import analisar_nomenclatura
 
 ALIASES = {
     'smallint': 'int2', 'smallserial': 'int2', 'serial2': 'int2',
@@ -121,6 +121,9 @@ def validar_governanca(catalogo_atual, catalogo_base, padroes, prefixos=None, gl
     novos = 0
     regras_comentario = padroes.get('comentario_obrigatorio', {})
     gravidades = padroes.get('gravidade_regras', {})
+    maximo = padroes.get('nomenclatura', {}).get('maximo_sugestoes', 5)
+    if type(maximo) is not int or not 1 <= maximo <= 20:
+        raise ValueError('maximo_sugestoes deve ser inteiro entre 1 e 20.')
 
     for tipo, obj, caminho in atuais:
         identidade = obj.get('object_id')
@@ -140,7 +143,10 @@ def validar_governanca(catalogo_atual, catalogo_base, padroes, prefixos=None, gl
         def registrar(regra, prop, gravidade, mensagem):
             contexto = origem
             if origem == 'EXISTENTE':
-                if prop not in anterior or prop not in obj:
+                if prop == 'nome_codigo':
+                    contexto = ('INDETERMINADO' if any(p not in anterior or p not in obj for p in ('nome', 'codigo'))
+                                else 'LEGADO' if all(_valor(anterior, p) == _valor(obj, p) for p in ('nome', 'codigo')) else 'ALTERADO')
+                elif prop not in anterior or prop not in obj:
                     contexto = 'INDETERMINADO'
                 else:
                     contexto = 'LEGADO' if _valor(anterior, prop) == _valor(obj, prop) else 'ALTERADO'
@@ -154,16 +160,24 @@ def validar_governanca(catalogo_atual, catalogo_base, padroes, prefixos=None, gl
         codigo = obj.get('codigo')
         regra_tamanho = 'AD001' if tipo == 'tabela' else 'AD002'
         limite = padroes['limite_nome_tabela' if tipo == 'tabela' else 'limite_nome_coluna']
+        inicio_nomenclatura = len(resultados)
         if not isinstance(codigo, str) or not codigo.strip():
             registrar(regra_tamanho, 'codigo', 'REQUER_ANALISE', 'Code ausente ou inválido no catálogo.')
         elif len(codigo) > limite:
             registrar(regra_tamanho, 'codigo', 'NOTIFICACAO', f'Code com {len(codigo)} caracteres; máximo: {limite}.')
-            if glossario is not None:
-                sugestao = sugerir_codigo(codigo, limite, glossario)
-                if sugestao:
-                    resultados[-1]['sugestao'] = sugestao
-                else:
-                    resultados[-1]['observacao_sugestao'] = 'Não foi possível obter um Code dentro do limite com as abreviações disponíveis.'
+
+        ocorrencias, sugestoes, observacao = analisar_nomenclatura(
+            obj.get('nome'), codigo, limite, glossario, maximo)
+        for item in ocorrencias:
+            registrar(item['regra'], item['propriedade'], item['gravidade'], item['mensagem'])
+        # Apresenta as alternativas uma única vez por objeto.
+        novos_resultados = resultados[inicio_nomenclatura:]
+        alvo = next((r for r in novos_resultados if r['regra'] in (regra_tamanho, 'AD023', 'AD025', 'AD024')), None)
+        if alvo is not None and glossario is not None:
+            if sugestoes:
+                alvo['sugestoes'] = sugestoes
+            elif observacao:
+                alvo['observacao_sugestao'] = observacao
 
         if regras_comentario.get(tipo, True):
             regra = 'AD010' if tipo == 'tabela' else 'AD014'
