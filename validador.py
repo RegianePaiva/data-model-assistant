@@ -4,6 +4,9 @@ import json
 from pglast import parse_sql, ast
 from pglast.enums import ConstrType
 from componentes.tipos import normalizar_tipo
+from componentes.auditoria import validar_auditoria
+
+
 
 # Identifica a pasta principal do projeto
 BASE_DIR = Path(__file__).resolve().parent
@@ -241,3 +244,6 @@ for comando in comandos:
 
             if isinstance(alteracao.def_, ast.Constraint):
                 exibir_fk(origem, alteracao.def_)
+
+                
+validar_auditoria(catalogo, padroes)
