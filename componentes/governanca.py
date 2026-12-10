@@ -1,6 +1,7 @@
 """Validação de governança do PDM, independente do estado do legado."""
 import re
 from .nomenclatura import analisar_nomenclatura
+from .chaves import validar_chaves
 
 ALIASES = {
     'smallint': 'int2', 'smallserial': 'int2', 'serial2': 'int2',
@@ -213,6 +214,8 @@ def validar_governanca(catalogo_atual, catalogo_base, padroes, prefixos=None, gl
         else:
             totais_tipo['avaliadas'] += 1
             registrar('AD019', 'tipo', 'ERRO', f'Prefixo {prefixo}_ com Data Type {bruto}; esperado: {", ".join(sorted(tipos))}.')
+
+    resultados.extend(validar_chaves(catalogo_atual, padroes, normalizar_datatype, TIPOS_NATIVOS))
 
     return {'objetos_analisados': len(atuais), 'objetos_novos': novos if catalogo_base is not None else None,
             'resultados': resultados, 'avisos': avisos, 'cobertura_datatype': totais_tipo,
