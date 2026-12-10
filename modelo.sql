@@ -1,24 +1,41 @@
 
-CREATE TABLE tb_aluno (
-    id_aluno serial PRIMARY KEY,
-    nm_aluno varchar(100)
+/*==============================================================*/
+/* Table: tb_aluno                                              */
+/*==============================================================*/
+create table dbmsensino.tb_aluno (
+    id_aluno serial not null,
+    nm_aluno varchar(100) not null,
+    constraint pk_tb_aluno primary key (id_aluno)
 );
 
-CREATE TABLE tb_curso (
-    id_curso serial NOT NULL,
-    nm_curso varchar(100),
-    CONSTRAINT pk_curso PRIMARY KEY (id_curso)
+/*==============================================================*/
+/* Table: tb_curso                                              */
+/*==============================================================*/
+create table dbmsensino.tb_curso (
+    id_curso serial not null,
+    nm_curso varchar(100) not null,
+    constraint pk_tb_curso primary key (id_curso)
 );
 
-CREATE TABLE tb_oferta (
-    id_oferta serial NOT NULL
+/*==============================================================*/
+/* Table: tb_matricula                                          */
+/*==============================================================*/
+create table dbmsensino.tb_matricula (
+    id_matricula serial not null,
+    id_aluno int4 not null,
+    id_curso int4 not null,
+    dt_matricula date not null,
+    constraint pk_tb_matricula primary key (id_matricula)
 );
 
-ALTER TABLE tb_oferta
-    ADD CONSTRAINT pk_oferta
-    PRIMARY KEY (id_oferta);
+alter table dbmsensino.tb_matricula
+    add constraint fk_matricula_aluno
+    foreign key (id_aluno)
+    references dbmsensino.tb_aluno (id_aluno)
+    on delete restrict on update restrict;
 
-CREATE TABLE tb_matricula (
-    id_matricula integer NOT NULL,
-    dt_matricula date
-);
+alter table dbmsensino.tb_matricula
+    add constraint fk_matricula_curso
+    foreign key (id_curso)
+    references dbmsensino.tb_curso (id_curso)
+    on delete restrict on update restrict;
