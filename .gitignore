@@ -1,4 +1,15 @@
+# Ambiente Python
 .venv/
 __pycache__/
-.env
 *.pyc
+
+# Credenciais
+.env
+
+# Arquivos de modelagem
+modelos/
+*.pdm
+*.pdb
+
+# Relatórios gerados
+relatorios/
