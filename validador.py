@@ -124,3 +124,73 @@ for (schema, nome), possui_pk in tabelas.items():
         print(f"OK: {tabela} possui chave primária")
     else:
         print(f"AD005: {tabela} não possui chave primária")
+
+
+# Identificação de chaves estrangeiras
+
+print("\n--- Identificação de chaves estrangeiras ---")
+
+
+def nome_completo(relacao):
+    if relacao.schemaname:
+        return f"{relacao.schemaname}.{relacao.relname}"
+
+    return relacao.relname
+
+
+def exibir_fk(origem, constraint, coluna=None):
+
+    if constraint.contype != ConstrType.CONSTR_FOREIGN:
+        return
+
+    destino = nome_completo(constraint.pktable)
+
+    colunas_fk = [
+        atributo.sval
+        for atributo in constraint.fk_attrs or ()
+    ]
+
+    if not colunas_fk and coluna:
+        colunas_fk = [coluna]
+
+    colunas_pk = [
+        atributo.sval
+        for atributo in constraint.pk_attrs or ()
+    ]
+
+    print(f"\nFK: {constraint.conname or 'Sem nome explícito'}")
+    print(f"Tabela origem: {origem}")
+    print(f"Colunas FK: {', '.join(colunas_fk)}")
+    print(f"Tabela destino: {destino}")
+    print(f"Colunas referenciadas: {', '.join(colunas_pk) or 'Implícitas'}")
+
+
+for comando in comandos:
+
+    stmt = comando.stmt
+
+    if isinstance(stmt, ast.CreateStmt):
+
+        origem = nome_completo(stmt.relation)
+
+        for elemento in stmt.tableElts or ():
+
+            if isinstance(elemento, ast.Constraint):
+                exibir_fk(origem, elemento)
+
+            if isinstance(elemento, ast.ColumnDef):
+                for constraint in elemento.constraints or ():
+                    exibir_fk(
+                        origem,
+                        constraint,
+                        elemento.colname
+                    )
+
+    if isinstance(stmt, ast.AlterTableStmt):
+
+        origem = nome_completo(stmt.relation)
+
+        for alteracao in stmt.cmds or ():
+
+            if isinstance(alteracao.def_, ast.Constraint):
+                exibir_fk(origem, alteracao.def_)
