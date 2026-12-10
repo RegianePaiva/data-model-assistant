@@ -19,6 +19,70 @@ def recuperar_propriedade(objeto, propriedade):
 
     return ""
 
+"""Essa função será responsável exclusivamente pela recuperação das chaves primárias."""
+
+def recuperar_pk(objeto, atributos):
+
+    referencia = objeto.find(
+        "./{*}PrimaryKey/{*}Key"
+    )
+
+    if referencia is None:
+        return {
+            "situacao": "nao_declarada",
+            "codigo": None,
+            "atributos": []
+        }
+
+    id_chave = (
+        referencia.get("Ref") or referencia.get("Id")
+    )
+
+    chave = next(
+        (
+            item
+            for item in objeto.findall("./{*}Keys/{*}Key")
+            if id_chave and item.get("Id") == id_chave
+        ),
+        None
+    )
+
+    if chave is None and referencia.get("Id"):
+        chave = referencia
+
+    if chave is None:
+        return {
+            "situacao": "referencia_nao_resolvida",
+            "codigo": None,
+            "atributos": []
+        }
+
+    por_id = {
+        atributo["id_objeto"]: atributo["codigo"]
+        for atributo in atributos
+    }
+
+    refs = [
+        coluna.get("Ref")
+        for coluna in chave.findall(
+            "./{*}Key.Columns/{*}Column"
+        )
+    ]
+
+    resolvida = refs and all(
+        por_id.get(ref) for ref in refs
+    )
+
+    return {
+        "situacao": (
+            "identificada" if resolvida
+            else "referencia_nao_resolvida"
+        ),
+        "codigo": recuperar_propriedade(chave, "Code"),
+        "atributos": [
+            por_id.get(ref) for ref in refs
+        ]
+    }
 
 def ler_modelo(arquivo_pdm):
 
@@ -77,7 +141,14 @@ def ler_modelo(arquivo_pdm):
                 }
 
                 tabela["atributos"].append(atributo)
+        
+    # Recupera a chave primária da tabela
+        tabela["chave_primaria"] = recuperar_pk(
+            objeto,
+            tabela["atributos"]
+        )
 
+    # Adiciona a tabela ao catálogo
         catalogo["tabelas"].append(tabela)
 
     return catalogo
