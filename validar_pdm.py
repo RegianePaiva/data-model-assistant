@@ -24,7 +24,7 @@ def main():
         glossario = carregar_glossario(caminho_glossario) if caminho_glossario.exists() else None
         relatorio = validar_governanca(atual, base, padroes, prefixos, glossario)
         if glossario is None:
-            relatorio['avisos'].append('Glossário não encontrado: sugestões de Code desativadas.')
+            relatorio['avisos'].append('Glossário não encontrado: comparação semântica e sugestões de Code desativadas.')
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as erro:
         print(f'PDM003: Não foi possível validar o modelo: {erro}')
         return 2
@@ -35,10 +35,12 @@ def main():
     for item in relatorio['resultados']:
         print(f"[{item['gravidade']}] {item['regra']} | {item['objeto']} | {item['origem']}")
         print(f"  {item['mensagem']}")
-        if item.get('sugestao'):
-            sugestao = item['sugestao']
-            print(f"  Sugestão de Code: {sugestao['codigo']} ({sugestao['tamanho']} caracteres; revisar antes de aplicar).")
-            print("  Abreviações: " + ", ".join(f"{t['termo']} -> {t['abreviatura']}" for t in sugestao['substituicoes']))
+        if item.get('sugestoes'):
+            print('  Alternativas de Code (revisar antes de aplicar):')
+            for i, sugestao in enumerate(item['sugestoes'], 1):
+                print(f"    {i}. {sugestao['codigo']} ({sugestao['tamanho']} caracteres)")
+                if sugestao['substituicoes']:
+                    print('       ' + ', '.join(f"{t['termo']} -> {t['abreviatura']}" for t in sugestao['substituicoes']))
         elif item.get('observacao_sugestao'):
             print(f"  {item['observacao_sugestao']}")
     print(f"\nObjetos analisados: {relatorio['objetos_analisados']}")
