@@ -7,33 +7,43 @@ BASE_DIR = Path(__file__).resolve().parent
 
 
 def carregar_json(caminho):
-    with caminho.open(encoding="utf-8-sig") as arquivo:
+    with caminho.open(encoding='utf-8-sig') as arquivo:
         return json.load(arquivo)
 
 
 def main():
     try:
-        atual = carregar_json(BASE_DIR / "modelos" / "catalogo.json")
-        base = carregar_json(BASE_DIR / "modelos" / "catalogo_base.json")
-        padroes = carregar_json(BASE_DIR / "padroes.json")
-        relatorio = validar_governanca(atual, base, padroes)
-    except (OSError, ValueError, KeyError, TypeError) as erro:
-        print(f"PDM003: Não foi possível validar o modelo: {erro}")
+        atual = carregar_json(BASE_DIR / 'modelos' / 'catalogo.json')
+        caminho_base = BASE_DIR / 'modelos' / 'catalogo_base.json'
+        base = carregar_json(caminho_base) if caminho_base.exists() else None
+        padroes = carregar_json(BASE_DIR / 'padroes.json')
+        caminho_prefixos = BASE_DIR / 'config_local' / 'prefixos.json'
+        prefixos = carregar_json(caminho_prefixos) if caminho_prefixos.exists() else {}
+        relatorio = validar_governanca(atual, base, padroes, prefixos)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as erro:
+        print(f'PDM003: Não foi possível validar o modelo: {erro}')
         return 2
 
-    print("\n--- Validação de governança do PDM ---")
-    for item in relatorio["resultados"]:
-        print(f"[{item['situacao']}] {item['regra']} | {item['objeto']}")
+    print('\n--- Validação de governança do PDM ---')
+    for aviso in relatorio['avisos']:
+        print(f'ATENÇÃO: {aviso}')
+    for item in relatorio['resultados']:
+        print(f"[{item['gravidade']}] {item['regra']} | {item['objeto']} | {item['origem']}")
         print(f"  {item['mensagem']}")
-
-    novos = sum(item["situacao"] == "NAO_CONFORME" for item in relatorio["resultados"])
-    legados = sum(item["situacao"] == "LEGADO" for item in relatorio["resultados"])
     print(f"\nObjetos analisados: {relatorio['objetos_analisados']}")
-    print(f"Objetos novos: {relatorio['objetos_novos']}")
-    print(f"Inconformidades novas: {novos}")
-    print(f"Ocorrências legadas: {legados}")
-    return 1 if novos else 0
+    novos = relatorio['objetos_novos']
+    print(f"Objetos novos: {novos if novos is not None else 'não comparado'}")
+    for gravidade, rotulo in [('ERRO', 'Erros'), ('NOTIFICACAO', 'Notificações'), ('REQUER_ANALISE', 'Requer análise')]:
+        total = sum(item['gravidade'] == gravidade for item in relatorio['resultados'])
+        print(f'{rotulo}: {total}')
+    cobertura = relatorio['cobertura_datatype']
+    print(f"AD019 - Tipos avaliados: {cobertura['avaliadas']}")
+    print(f"AD019 - Colunas sem regra: {cobertura['sem_regra']}")
+    print(f"AD019 - Tipos que requerem análise: {cobertura['requer_analise']}")
+    if relatorio['prefixos_sem_regra']:
+        print('Prefixos sem regra: ' + ', '.join(f'{p}: {n}' for p, n in sorted(relatorio['prefixos_sem_regra'].items())))
+    return 1 if any(item['gravidade'] == 'ERRO' for item in relatorio['resultados']) else 0
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     raise SystemExit(main())
