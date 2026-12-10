@@ -22,8 +22,12 @@ def validar_chaves(catalogo, padroes, normalizar, tipos_nativos):
         propriedades = ('nome', 'codigo', 'constraint_' + tipo)
         presentes = {p: obj[p] for p in propriedades if isinstance(obj.get(p), str) and obj[p].strip()}
         padrao = r'pk_[a-z0-9]+(?:_[a-z0-9]+)*' if tipo == 'pk' else r'fk[0-9]{2,}_[a-z0-9]+(?:_[a-z0-9]+)*'
+        por_valor = {}
         for prop, valor in presentes.items():
+            por_valor.setdefault(valor, []).append(prop)
+        for valor, props in por_valor.items():
             if not re.fullmatch(padrao, valor) or len(valor) > limite or (tipo == 'fk' and int(valor[2:].split('_')[0]) == 0):
+                prop = ', '.join(props)
                 registrar(formato, caminho, prop, 'NOTIFICACAO', f'{prop}: {valor}; esperado ' + ('pk_...' if tipo == 'pk' else 'fk01_... (sequencial positivo)') + f', até {limite} caracteres em minúsculas.')
         if len(set(presentes.values())) > 1:
             registrar(igualdade, caminho, 'nome_codigo_constraint', 'NOTIFICACAO', 'Name, Code e Constraint Name devem ser iguais; valores disponíveis divergem.')
