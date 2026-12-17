@@ -18,6 +18,11 @@ from componentes.comparador import (
     comparar_catalogos,
     gerar_relatorio_comparacao,
 )
+from componentes.comparacao_estrutural import (
+    carregar_classificacoes_schemas,
+    comparar_catalogos_detalhados,
+    exportar_comparacao_estrutural,
+)
 from componentes.escopo import owners_em_elaboracao_configurados
 from componentes.governanca import (
     validar_consistencia_prefixos,
@@ -33,6 +38,7 @@ CONFIG_PADRAO = BASE_DIR / "config_local" / "modelos.json"
 PADRAO_ESTADO = "config_local/modelos_estado.json"
 PADRAO_INVENTARIO = "relatorios/inventario_modelos.json"
 PADRAO_CATALOGO_BANCO = "config_local/catalogo_banco.json"
+PADRAO_CLASSIFICACAO_SCHEMAS = "config_local/classificacao_schemas.json"
 PADROES_TEMPORARIOS = re.compile(
     r"(?:^|[._-])(?:tmp|temp|temporary|partial|download)(?:[._-]|$)",
     re.IGNORECASE,
@@ -826,6 +832,107 @@ def _executar_validacao(
     return resultados, destino_banco
 
 
+def _executar_comparacao_estrutural(
+    configuracao: dict[str, Any],
+    inventario: dict[str, Any],
+    pasta_alvo: str | None,
+    caminho_classificacoes: Path,
+) -> list[dict[str, Any]]:
+    pastas = [
+        item for item in configuracao["pastas"]
+        if pasta_alvo is None or item["nome"] == pasta_alvo
+    ]
+    if pasta_alvo and not any(
+        item["nome"] == pasta_alvo for item in configuracao["pastas"]
+    ):
+        raise ValueError(f"Pasta não configurada: {pasta_alvo}")
+
+    classificacoes = carregar_classificacoes_schemas(caminho_classificacoes)
+    banco_config = configuracao["postgres"]
+    catalogo_banco = postgresql.extrair_catalogo(
+        host=banco_config.get("host", "localhost"),
+        porta=banco_config.get("porta", 5432),
+        banco=banco_config.get("banco", "postgres"),
+        usuario=banco_config.get("usuario", "assistente_ad"),
+        executavel=banco_config.get("psql"),
+    )
+    destino_banco = caminho_local(
+        configuracao.get("catalogo_banco", PADRAO_CATALOGO_BANCO)
+    )
+    postgresql.salvar_catalogo(catalogo_banco, destino_banco)
+    pasta_relatorios = caminho_local(configuracao.get("relatorios", "relatorios"))
+    resultados = []
+
+    for pasta_config in pastas:
+        detalhe = inventario["detalhes"].get(pasta_config["nome"])
+        if detalhe is None:
+            raise ValueError(
+                f"Inventário indisponível para {pasta_config['nome']}."
+            )
+        inventario_pasta = detalhe["inventario"]
+        modelos = {
+            modelo["caminho"]: modelo
+            for modelo in detalhe.get("modelos", [])
+        }
+        baseline = modelos.get(inventario_pasta.get("baseline_arquivo"))
+        elaboracao = modelos.get(inventario_pasta.get("elaboracao_arquivo"))
+        catalogo_baseline = (
+            baseline.get("catalogo")
+            if baseline and isinstance(baseline.get("catalogo"), dict)
+            else None
+        )
+        catalogo_elaboracao = (
+            elaboracao.get("catalogo")
+            if elaboracao and isinstance(elaboracao.get("catalogo"), dict)
+            else None
+        )
+        if catalogo_baseline is None and catalogo_elaboracao is None:
+            resultados.append({
+                "pasta": pasta_config["nome"],
+                "status": "SEM_CATALOGO",
+                "situacao_leitura": inventario_pasta.get(
+                    "situacao_leitura",
+                    "INDEFINIDA",
+                ),
+            })
+            continue
+
+        relatorio = comparar_catalogos_detalhados(
+            pasta_config["nome"],
+            catalogo_baseline,
+            catalogo_elaboracao,
+            catalogo_banco,
+            owners_em_elaboracao=configuracao.get("owners_em_elaboracao"),
+            classificacoes_schemas=classificacoes,
+        )
+        selecionado = inventario_pasta.get("modelo_selecionado")
+        relatorio["identificacao"] = {
+            **inventario_pasta,
+            "modelo_selecionado": selecionado,
+            "categoria": pasta_config["categoria"],
+            "finalidade": pasta_config["finalidade"],
+        }
+        caminho_json, caminho_csv = exportar_comparacao_estrutural(
+            relatorio,
+            pasta_relatorios,
+        )
+        resultados.append({
+            "pasta": pasta_config["nome"],
+            "status": "GERADO",
+            "situacao_leitura": inventario_pasta.get(
+                "situacao_leitura",
+                "INDEFINIDA",
+            ),
+            "modalidades": relatorio["modalidades"],
+            "diferencas": relatorio["quantidade_diferencas"],
+            "nao_avaliadas": relatorio["quantidade_nao_avaliadas"],
+            "nao_aplicaveis": relatorio["quantidade_nao_aplicaveis"],
+            "relatorio_json": str(caminho_json),
+            "relatorio_csv": str(caminho_csv),
+        })
+    return resultados
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subcomandos = parser.add_subparsers(dest="comando", required=True)
@@ -837,8 +944,26 @@ def main(argv: list[str] | None = None) -> int:
         "validar",
         help="Valida um microsserviço ou todas as pastas contra PostgreSQL.",
     )
-    for comando_parser in (inventario_parser, validar_parser):
+    comparacao_estrutural_parser = subcomandos.add_parser(
+        "comparar-estrutural",
+        help="Gera comparação física detalhada PDM/PostgreSQL em JSON e CSV.",
+    )
+    for comando_parser in (
+        inventario_parser,
+        validar_parser,
+        comparacao_estrutural_parser,
+    ):
         comando_parser.add_argument("--config", type=Path, default=CONFIG_PADRAO)
+    comparacao_estrutural_parser.add_argument(
+        "--pasta",
+        help="Nome de uma pasta configurada; sem esta opção processa todas.",
+    )
+    comparacao_estrutural_parser.add_argument(
+        "--classificacao-schemas",
+        type=Path,
+        default=BASE_DIR / PADRAO_CLASSIFICACAO_SCHEMAS,
+        help="JSON externo que classifica schemas sem excluir tabelas.",
+    )
     validar_parser.add_argument(
         "--pasta",
         help="Nome de uma pasta configurada; sem esta opção valida todas.",
@@ -879,9 +1004,36 @@ def main(argv: list[str] | None = None) -> int:
 
         configuracao = carregar_configuracao(argumentos.config)
         for chave in ("host", "porta", "banco", "usuario", "psql"):
-            valor = getattr(argumentos, chave)
-            if valor is not None:
-                configuracao["postgres"][chave] = valor
+            if hasattr(argumentos, chave):
+                valor = getattr(argumentos, chave)
+                if valor is not None:
+                    configuracao["postgres"][chave] = valor
+
+        if argumentos.comando == "comparar-estrutural":
+            resultados_estruturais = _executar_comparacao_estrutural(
+                configuracao,
+                inventario,
+                argumentos.pasta,
+                argumentos.classificacao_schemas,
+            )
+            for item in resultados_estruturais:
+                print(f"\n{item['pasta']}: {item['status']}")
+                if item["status"] == "GERADO":
+                    for nome, modalidade in item["modalidades"].items():
+                        print(
+                            f"  {nome}: {modalidade['status']}; "
+                            f"{modalidade['quantidade_diferencas']} diferenças; "
+                            f"{modalidade['quantidade_nao_avaliadas']} não avaliadas; "
+                            f"{modalidade['quantidade_nao_aplicaveis']} não aplicáveis."
+                        )
+                    print(f"JSON: {item['relatorio_json']}")
+                    print(f"CSV: {item['relatorio_csv']}")
+            return 2 if any(
+                item.get("situacao_leitura") == "FALHA"
+                for item in inventario["pastas"]
+                if argumentos.pasta is None
+                or item["microsservico"] == argumentos.pasta
+            ) else 0
 
         if argumentos.somente_governanca:
             resultados_governanca = _executar_governanca(

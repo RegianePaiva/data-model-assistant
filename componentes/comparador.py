@@ -52,7 +52,63 @@ def _normalizar_identificador(valor: Any) -> str:
     return valor.strip() if isinstance(valor, str) else ""
 
 
-def _parse_tipo(tipo: Any, objeto: dict[str, Any]) -> dict[str, Any]:
+def _dimensoes_numeric_pdm(
+    tipo: str,
+    objeto: dict[str, Any],
+) -> tuple[int | None, int | None, bool, str]:
+    especificacao = re.fullmatch(
+        r"\s*(?:numeric|decimal)\s*"
+        r"(?:\(\s*(\d+)\s*(?:,\s*(-?\d+)\s*)?\))?"
+        r"(?:\[\])*\s*",
+        tipo,
+        re.IGNORECASE,
+    )
+    if especificacao is None:
+        return None, None, False, "DataType NUMERIC/DECIMAL não reconhecido."
+
+    comprimento = objeto.get("comprimento")
+    precisao_pdm = objeto.get("precisao")
+    escala_pdm = objeto.get("escala")
+    if especificacao.group(1) is not None:
+        precisao = int(especificacao.group(1))
+        escala = int(especificacao.group(2) or 0)
+        metadados = (
+            (comprimento, precisao),
+            (precisao_pdm, escala),
+            (escala_pdm, escala),
+        )
+        if any(
+            valor is not None and valor != esperado
+            for valor, esperado in metadados
+        ):
+            return (
+                None,
+                None,
+                False,
+                "DataType NUMERIC/DECIMAL diverge de Length/Precision/Scale.",
+            )
+        return precisao, escala, True, ""
+
+    if comprimento is None:
+        if precisao_pdm not in (None, 0) or escala_pdm not in (None, 0):
+            return (
+                None,
+                None,
+                False,
+                "A escala NUMERIC/DECIMAL foi extraída sem precisão total.",
+            )
+        return None, None, True, ""
+
+    escala = escala_pdm if escala_pdm is not None else precisao_pdm
+    return int(comprimento), int(escala or 0), True, ""
+
+
+def _parse_tipo(
+    tipo: Any,
+    objeto: dict[str, Any],
+    *,
+    origem_pdm: bool = False,
+) -> dict[str, Any]:
     if not isinstance(tipo, str) or not tipo.strip():
         return {
             "familia": None,
@@ -95,6 +151,20 @@ def _parse_tipo(tipo: Any, objeto: dict[str, Any]) -> dict[str, Any]:
         familia = "float4" if args[0] <= 24 else "float8"
     familia += arrays
 
+    if origem_pdm and familia.rstrip("[]") == "numeric":
+        precisao, escala, dimensoes_avaliadas, motivo = _dimensoes_numeric_pdm(
+            str(tipo),
+            objeto,
+        )
+        return {
+            "familia": familia,
+            "comprimento": None,
+            "precisao": precisao,
+            "escala": escala,
+            "dimensoes_avaliadas": dimensoes_avaliadas,
+            "motivo_dimensoes": motivo,
+        }
+
     comprimento = objeto.get("comprimento")
     precisao = objeto.get("precisao")
     escala = objeto.get("escala")
@@ -123,8 +193,10 @@ def _valor_serial_equivalente(
     tipo_modelo = str(modelo.get("tipo", "")).strip().lower()
     if tipo_modelo not in {"serial", "serial2", "serial4", "serial8", "smallserial", "bigserial"}:
         return False
+    if banco.get("identity") in {"a", "d"}:
+        return False
     valor_default = str(banco.get("default") or "").lower()
-    return bool(valor_default.startswith("nextval(") or banco.get("identity"))
+    return valor_default.startswith("nextval(")
 
 
 def _normalizar_expressao(valor: Any) -> str | None:
@@ -505,7 +577,11 @@ def _comparar_colunas(
             )
             continue
 
-        spec_modelo = _parse_tipo(coluna_modelo.get("tipo"), coluna_modelo)
+        spec_modelo = _parse_tipo(
+            coluna_modelo.get("tipo"),
+            coluna_modelo,
+            origem_pdm=True,
+        )
         spec_banco = _parse_tipo(coluna_banco.get("tipo"), coluna_banco)
         tipo_modelo = spec_modelo["familia"]
         tipo_banco = spec_banco["familia"]
@@ -549,26 +625,38 @@ def _comparar_colunas(
                 coluna=nome,
             )
         if familia in _NUMERIC_TYPES:
-            _comparar_propriedade(
-                divergencias,
-                avisos,
-                schema,
-                nome_tabela,
-                "precisao",
-                spec_modelo["precisao"],
-                spec_banco["precisao"],
-                coluna=nome,
-            )
-            _comparar_propriedade(
-                divergencias,
-                avisos,
-                schema,
-                nome_tabela,
-                "escala",
-                spec_modelo["escala"],
-                spec_banco["escala"],
-                coluna=nome,
-            )
+            if not spec_modelo.get("dimensoes_avaliadas", True):
+                for propriedade in ("precisao", "escala"):
+                    _avisar_nao_comparado(
+                        avisos,
+                        schema,
+                        nome_tabela,
+                        nome,
+                        propriedade,
+                        spec_modelo.get("motivo_dimensoes")
+                        or "Dimensões NUMERIC/DECIMAL não avaliadas.",
+                    )
+            else:
+                _comparar_propriedade(
+                    divergencias,
+                    avisos,
+                    schema,
+                    nome_tabela,
+                    "precisao",
+                    spec_modelo["precisao"],
+                    spec_banco["precisao"],
+                    coluna=nome,
+                )
+                _comparar_propriedade(
+                    divergencias,
+                    avisos,
+                    schema,
+                    nome_tabela,
+                    "escala",
+                    spec_modelo["escala"],
+                    spec_banco["escala"],
+                    coluna=nome,
+                )
         if familia in _TEMPORAL_TYPES:
             _comparar_propriedade(
                 divergencias,
@@ -880,6 +968,7 @@ def _comparar_chaves_e_indices(
             if _parse_tipo(
                 colunas_modelo[nome].get("tipo"),
                 colunas_modelo[nome],
+                origem_pdm=True,
             )["familia"]
             == "date"
             and _parse_tipo(
@@ -1132,8 +1221,16 @@ def _comparar_tabela(
     )
 
 
-def _signature_coluna_rename(coluna: dict[str, Any]) -> tuple[Any, ...] | None:
-    spec = _parse_tipo(coluna.get("tipo"), coluna)
+def _signature_coluna_rename(
+    coluna: dict[str, Any],
+    *,
+    origem_pdm: bool,
+) -> tuple[Any, ...] | None:
+    spec = _parse_tipo(
+        coluna.get("tipo"),
+        coluna,
+        origem_pdm=origem_pdm,
+    )
     comentario = " ".join(str(coluna.get("comentario") or "").split()).casefold()
     if not comentario or not spec["familia"]:
         return None
@@ -1159,11 +1256,17 @@ def _sugerir_renomeacoes_colunas(
     por_assinatura_modelo: dict[tuple[Any, ...], list[str]] = defaultdict(list)
     por_assinatura_banco: dict[tuple[Any, ...], list[str]] = defaultdict(list)
     for nome in ausentes_modelo:
-        assinatura = _signature_coluna_rename(colunas_modelo[nome])
+        assinatura = _signature_coluna_rename(
+            colunas_modelo[nome],
+            origem_pdm=True,
+        )
         if assinatura is not None:
             por_assinatura_modelo[assinatura].append(nome)
     for nome in ausentes_banco:
-        assinatura = _signature_coluna_rename(colunas_banco[nome])
+        assinatura = _signature_coluna_rename(
+            colunas_banco[nome],
+            origem_pdm=False,
+        )
         if assinatura is not None:
             por_assinatura_banco[assinatura].append(nome)
     for assinatura in por_assinatura_modelo.keys() & por_assinatura_banco.keys():
@@ -1191,7 +1294,11 @@ def _assinatura_tabela_renomeacao(tabela: dict[str, Any], do_modelo: bool) -> tu
     chave = "codigo" if do_modelo else "nome"
     assinaturas = []
     for coluna in colunas:
-        spec = _parse_tipo(coluna.get("tipo"), coluna)
+        spec = _parse_tipo(
+            coluna.get("tipo"),
+            coluna,
+            origem_pdm=do_modelo,
+        )
         comentario = " ".join(str(coluna.get("comentario") or "").split()).casefold()
         if not spec["familia"] or not comentario:
             return None

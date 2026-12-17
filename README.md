@@ -106,6 +106,32 @@ apenas da cópia em memória; o PDM não é reescrito.
 Catálogos operacionais e configurações permanecem em `config_local/`.
 Relatórios Excel e JSON são gerados em `relatorios/`, sem versionamento.
 
+## Comparação estrutural detalhada
+
+Para gerar os diffs baseline–PostgreSQL, elaboração–PostgreSQL e
+baseline–elaboração da Oferta em JSON e CSV:
+
+```powershell
+.\.venv\Scripts\python.exe .\gerenciar_modelos.py comparar-estrutural --pasta microsservico_oferta
+```
+
+Sem `--pasta`, o comando processa os microsserviços configurados. Quando não
+há modelo em elaboração, as modalidades que dependem dele são registradas como
+`NAO_APLICA`. O Owner `em_elaboracao` permanece em inventário separado e não
+gera divergências de implantação. Propriedades sem metadados suficientes são
+classificadas como `NAO_AVALIADA`; propriedades fora de contexto são
+`NAO_APLICAVEL`. Comentários originais são preservados: diferenças apenas de
+espaçamento são `DIFERENCA_FORMATACAO`, separadas das divergências
+documentais. Para `NUMERIC`/`DECIMAL` do PowerDesigner, `Length` representa
+precisão total e `Precision` representa escala decimal; definições conflitantes
+com o `DataType` completo permanecem não avaliadas.
+
+A classificação configurável dos schemas fica em
+`config_local/classificacao_schemas.json`. As categorias aceitas são
+`negocio`, `sincronizacao`, `auditoria`, `em_elaboracao` e
+`nao_classificado`. A classificação organiza os resultados e não remove
+tabelas da comparação.
+
 Para inspecionar dependências de uma tabela do modelo selecionado:
 
 ```powershell

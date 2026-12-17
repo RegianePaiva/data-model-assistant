@@ -22,8 +22,12 @@ class LeitorPowerDesignerTests(unittest.TestCase):
       <Comment>Comentário inválido: \x01</Comment>
       <Columns><Column Id="c1">
         <ObjectID>COLUMN:1</ObjectID><Name>Identificador</Name><Code>id_item</Code>
-        <DataType>integer</DataType><Column.Mandatory>1</Column.Mandatory>
+        <DataType>integer</DataType><Identity>1</Identity>
+        <Column.Mandatory>1</Column.Mandatory>
         <Comment>Identificador</Comment>
+      </Column><Column Id="c2">
+        <ObjectID>COLUMN:2</ObjectID><Name>Nome</Name><Code>nm_item</Code>
+        <DataType>varchar(50)</DataType>
       </Column></Columns>
       <PrimaryKey><Key Ref="k1"/></PrimaryKey>
       <Keys><Key Id="k1">
@@ -57,6 +61,9 @@ class LeitorPowerDesignerTests(unittest.TestCase):
             catalogo["tabelas"][0]["atributos"][0]["object_id"],
             "COLUMN:1",
         )
+        self.assertTrue(catalogo["tabelas"][0]["atributos"][0]["identity"])
+        self.assertFalse(catalogo["tabelas"][0]["atributos"][1]["identity"])
+        self.assertFalse(catalogo["tabelas"][0]["atributos"][1]["obrigatorio"])
         self.assertEqual(
             catalogo["tabelas"][0]["chave_primaria"]["object_id"],
             "PK:1",

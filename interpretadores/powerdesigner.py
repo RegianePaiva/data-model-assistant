@@ -40,6 +40,11 @@ def _booleano(valor: str | None) -> bool | None:
     return valor.strip().lower() in {"1", "true", "yes", "sim"}
 
 
+def _booleano_ausencia_falsa(objeto: ET.Element, propriedade: str) -> bool:
+    elemento = _filho(objeto, propriedade)
+    return _booleano(elemento.text if elemento is not None else None) is True
+
+
 def _inteiro(valor: str | None) -> int | None:
     if valor is None:
         return None
@@ -427,7 +432,11 @@ def ler_modelo(arquivo_pdm: str | Path) -> dict[str, Any]:
                         "comprimento": _inteiro(_texto(coluna, "Length")),
                         "precisao": _inteiro(_texto(coluna, "Precision")),
                         "escala": _inteiro(_texto(coluna, "Scale")),
-                        "obrigatorio": _booleano(_texto(coluna, "Column.Mandatory")),
+                        "identity": _booleano_ausencia_falsa(coluna, "Identity"),
+                        "obrigatorio": _booleano_ausencia_falsa(
+                            coluna,
+                            "Column.Mandatory",
+                        ),
                         "default": _texto(coluna, "DefaultValue"),
                         "comentario": _texto(coluna, "Comment") or "",
                         "checks": _extrair_checks(coluna, "coluna"),

@@ -7,6 +7,7 @@ from componentes.comparador import (
     _classificar_comentario,
     _normalizar_check,
     _parse_tipo,
+    _valor_serial_equivalente,
     comparar_baseline,
     comparar_catalogos,
     gerar_relatorio_comparacao,
@@ -91,6 +92,21 @@ def catalogos_minimos():
 
 
 class ComparadorTests(unittest.TestCase):
+    def test_serial_nao_e_equivalente_a_identity_postgresql(self):
+        serial = {"tipo": "serial"}
+        self.assertTrue(
+            _valor_serial_equivalente(
+                serial,
+                {"default": "nextval('tb_item_id_seq'::regclass)"},
+            )
+        )
+        self.assertFalse(
+            _valor_serial_equivalente(
+                serial,
+                {"identity": "a", "default": None},
+            )
+        )
+
     def test_classifica_seis_estados_de_comentario(self):
         casos = [
             (None, None, "AUSENTE_EM_AMBOS"),
