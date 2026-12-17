@@ -3,15 +3,42 @@
 __pycache__/
 *.pyc
 
-# Credenciais
+# Credenciais locais
 .env
+.env.*
+!.env.example
+pgpass.conf
+**/pgpass.conf
 
 # Arquivos de modelagem
 modelos/
 *.pdm
 *.pdb
+*.xem
+
+# Temporários e backups locais
+*.tmp
+*.temp
+*.partial
+*.download
+~$*
+*.dump
+*.backup
+*.bak
+*.dmp
+*.sql.gz
+dump_*.sql
+*_dump.sql
+backup_*.sql
+*_backup.sql
 
 # Relatórios gerados
 relatorios/
+comparacao_*.xlsx
+governanca_*.xlsx
+validacao_*.json
+inventario_modelos.json
 
+# Configurações e catálogos locais
 config_local/
+catalogo*.json
