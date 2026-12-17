@@ -12,25 +12,118 @@ def normalizar_nome(valor):
     return re.sub(r'\s+', '_', sem_acento.lower().strip())
 
 
+def _abreviatura_oficial(termo, dados):
+    abreviatura = dados.get('abreviatura')
+    return (
+        isinstance(abreviatura, str)
+        and bool(FORMATO.fullmatch(normalizar_nome(abreviatura)))
+        and normalizar_nome(abreviatura) != normalizar_nome(termo)
+        and dados.get('situacao') == 'definida_na_planilha'
+    )
+
+
+def _sigla_oficial(termo, dados):
+    if dados.get('tipo') == 'SIGLA':
+        return True
+    partes = normalizar_nome(termo).split('_')
+    conectores = {'a', 'as', 'da', 'das', 'de', 'do', 'dos', 'e'}
+    iniciais = ''.join(
+        parte[0] for parte in partes if parte and parte not in conectores
+    )
+    abreviatura = dados.get('abreviatura')
+    return (
+        _abreviatura_oficial(termo, dados)
+        and isinstance(abreviatura, str)
+        and normalizar_nome(abreviatura) == iniciais
+        and len(iniciais) > 1
+    )
+
+
+def _analisar_codigo(codigo, glossario):
+    formas = []
+    for termo, dados in glossario.get('termos', {}).items():
+        formas.append((normalizar_nome(termo).split('_'), 'completa'))
+        if _abreviatura_oficial(termo, dados):
+            formas.append((
+                normalizar_nome(dados['abreviatura']).split('_'),
+                'oficial',
+            ))
+        for chave in ('rejeitadas_documento_anterior', 'rejeitadas'):
+            rejeitadas = dados.get(chave, [])
+            if not isinstance(rejeitadas, list):
+                continue
+            for rejeitada in rejeitadas:
+                if isinstance(rejeitada, str) and rejeitada.strip():
+                    formas.append((
+                        normalizar_nome(rejeitada).split('_'),
+                        'rejeitada',
+                    ))
+
+    partes = normalizar_nome(codigo).split('_')
+    if partes and partes[0] in PREFIXOS:
+        partes = partes[1:]
+    desconhecidos = []
+    rejeitados = []
+    indice = 0
+    while indice < len(partes):
+        correspondencias = [
+            (tokens, tipo)
+            for tokens, tipo in formas
+            if partes[indice:indice + len(tokens)] == tokens
+        ]
+        if not correspondencias:
+            desconhecidos.append(partes[indice])
+            indice += 1
+            continue
+        maior = max(len(tokens) for tokens, _ in correspondencias)
+        correspondencias = [
+            (tokens, tipo)
+            for tokens, tipo in correspondencias
+            if len(tokens) == maior
+        ]
+        autorizadas = [
+            item for item in correspondencias
+            if item[1] != 'rejeitada'
+        ]
+        selecionadas = autorizadas or correspondencias
+        if not autorizadas:
+            rejeitados.append('_'.join(selecionadas[0][0]))
+        indice += maior
+    return sorted(set(desconhecidos)), sorted(set(rejeitados))
+
+
 def _segmentar(nome, glossario, termo_tecnico=None):
     termos = glossario.get('termos', {})
     if not isinstance(termos, dict):
         raise ValueError('O glossário deve conter um objeto termos.')
     indice = {}
     siglas = set()
+    siglas_por_abreviatura = {}
+    dados_por_termo = {}
     abreviacoes = {}
     for termo, dados in termos.items():
-        tokens = termo.lower().split('_')
+        termo_normalizado = normalizar_nome(termo)
+        dados_por_termo[termo_normalizado] = dados
+        tokens = termo_normalizado.split('_')
         indice.setdefault(tokens[0], []).append((tokens, dados))
-        abrev = dados.get('abreviatura')
-        if isinstance(abrev, str):
-            abrev = abrev.lower()
-            if dados.get('tipo') == 'SIGLA':
+        if _abreviatura_oficial(termo, dados):
+            abrev = normalizar_nome(dados['abreviatura'])
+            if _sigla_oficial(termo, dados):
                 siglas.add(abrev)
-            elif abrev != termo.lower() and dados.get('situacao') == 'definida_na_planilha':
-                abreviacoes.setdefault(abrev, []).append(termo.lower())
-        for rejeitada in dados.get('rejeitadas_documento_anterior', []) + dados.get('rejeitadas', []):
-            abreviacoes.setdefault(rejeitada.lower(), []).append(termo.lower())
+                siglas_por_abreviatura.setdefault(abrev, []).append(
+                    termo_normalizado
+                )
+            else:
+                abreviacoes.setdefault(abrev, []).append(termo_normalizado)
+        for chave in ('rejeitadas_documento_anterior', 'rejeitadas'):
+            rejeitadas = dados.get(chave, [])
+            if not isinstance(rejeitadas, list):
+                continue
+            for rejeitada in rejeitadas:
+                if isinstance(rejeitada, str) and rejeitada.strip():
+                    abreviacoes.setdefault(
+                        normalizar_nome(rejeitada), []
+                    ).append(termo_normalizado)
     for entradas in indice.values():
         entradas.sort(key=lambda x: -len(x[0]))
     partes = nome.split('_')
@@ -39,7 +132,6 @@ def _segmentar(nome, glossario, termo_tecnico=None):
     while i < len(partes):
         p = partes[i]
         if i == 0 and p in PREFIXOS:
-            segmentos.append((p, None, False, False, ()))
             i += 1
             continue
         if i == 1 and p == termo_tecnico:
@@ -54,13 +146,35 @@ def _segmentar(nome, glossario, termo_tecnico=None):
             abrev = dados.get('abreviatura')
             pendente = dados.get('situacao') == 'revisar'
             if (dados.get('situacao') != 'definida_na_planilha' or not isinstance(abrev, str)
-                    or not FORMATO.fullmatch(abrev.lower()) or len(abrev) >= len(original)):
+                    or not FORMATO.fullmatch(normalizar_nome(abrev))
+                    or normalizar_nome(abrev) == original):
                 abrev = None
             else:
-                abrev = abrev.lower()
-            rejeitadas = tuple(a.lower() for a in dados.get('rejeitadas_documento_anterior', []) + dados.get('rejeitadas', []))
-            segmentos.append((original, abrev, dados.get('tipo') == 'SIGLA', pendente, rejeitadas))
+                abrev = normalizar_nome(abrev)
+            segmentos.append((original, abrev, dados.get('tipo') == 'SIGLA', pendente, ()))
             i += len(tokens)
+            continue
+        sigla = next(
+            (
+                abrev for abrev in sorted(
+                    siglas_por_abreviatura,
+                    key=lambda item: (-len(item.split('_')), item),
+                )
+                if partes[i:i + len(abrev.split('_'))] == abrev.split('_')
+            ),
+            None,
+        )
+        if sigla:
+            conceitos = sorted(set(siglas_por_abreviatura[sigla]))
+            if len(conceitos) == 1:
+                conceito = conceitos[0]
+                dados = dados_por_termo[conceito]
+                abrev = normalizar_nome(dados['abreviatura'])
+                segmentos.append((conceito, abrev, True, False, ()))
+            else:
+                desconhecidos.append(sigla)
+                segmentos.append((sigla, None, True, True, ()))
+            i += len(sigla.split('_'))
             continue
         resto = '_'.join(partes[i:])
         abreviada = next((a for a in sorted(abreviacoes, key=lambda a: (-len(a), a))
@@ -70,9 +184,9 @@ def _segmentar(nome, glossario, termo_tecnico=None):
             segmentos.append((abreviada, None, False, True, ()))
             i += len(abreviada.split('_'))
         else:
-            if p not in siglas and not p.isdigit():
+            if not p.isdigit():
                 desconhecidos.append(p)
-            segmentos.append((p, None, p in siglas, False, ()))
+            segmentos.append((p, None, False, False, ()))
             i += 1
     return segmentos, sorted(set(desconhecidos)), sorted(set(abreviados))
 
@@ -104,24 +218,20 @@ def _sugestoes(segmentos, limite, maximo):
 
 def _comparar(segmentos, codigo):
     partes = codigo.split('_')
-    estados = {0: ([], [])}
-    for original, abrev, sigla, pendente, rejeitadas in segmentos:
-        opcoes = [(original, None, False)]
+    estados = {0}
+    for original, abrev, _, _, _ in segmentos:
+        opcoes = [original]
         if abrev:
-            opcoes.append((abrev, None, not sigla))
-        if not pendente:
-            opcoes += [(r, (original, r), False) for r in rejeitadas]
-        novos = {}
-        for i, (rejeicoes, reducoes) in estados.items():
-            for forma, rejeicao, reducao in opcoes:
+            opcoes.append(abrev)
+        novos = set()
+        for indice in estados:
+            for forma in opcoes:
                 tokens = forma.split('_')
-                j = i + len(tokens)
-                if partes[i:j] == tokens:
-                    candidato = (rejeicoes + ([rejeicao] if rejeicao else []), reducoes + ([original] if reducao else []))
-                    if j not in novos or len(candidato[0]) < len(novos[j][0]):
-                        novos[j] = candidato
+                proximo = indice + len(tokens)
+                if partes[indice:proximo] == tokens:
+                    novos.add(proximo)
         estados = novos
-    return estados.get(len(partes))
+    return len(partes) in estados
 
 
 def _revisar_termo_classe(valor, mapa):
@@ -153,7 +263,7 @@ def analisar_nomenclatura(nome, codigo, limite, glossario, maximo=5, termos_clas
         elif not FORMATO.fullmatch(valor):
             add(regra, prop, 'NOTIFICACAO', f'{rotulo} deve usar minúsculas ASCII, dígitos e underscore, sem espaços ou acentos.')
     mapa = termos_classe or {}
-    nome_original, codigo_original = nome, codigo
+    codigo_original = codigo
     nome, termo_nome, estado_nome = _revisar_termo_classe(nome, mapa)
     codigo, termo_codigo, estado_codigo = _revisar_termo_classe(codigo, mapa)
     for prop, termo, estado, corrigido in (
@@ -168,40 +278,72 @@ def analisar_nomenclatura(nome, codigo, limite, glossario, maximo=5, termos_clas
         elif estado == 'sem_complemento':
             add('AD027', prop, 'REQUER_ANALISE',
                 f'Termo {termo} repete a classe sem complemento seguro; revisar o conceito.')
-    if glossario is None or not isinstance(nome, str) or not nome.strip():
-        return ocorrencias, [], 'Name ou glossário indisponível; não é seguro reconstruir o Code.'
+    if (
+        not isinstance(nome, str) or not nome.strip()
+        or not isinstance(codigo, str) or not codigo.strip()
+    ):
+        return ocorrencias, [], 'Name ou Code ausente; não é possível comparar a correspondência semântica.'
+    if glossario is None:
+        add('AD025', 'nome_codigo', 'REQUER_ANALISE',
+            'Glossário indisponível; não é possível confirmar a correspondência semântica entre Name e Code.')
+        return ocorrencias, [], 'Glossário indisponível; nenhuma sugestão foi gerada.'
     completo = normalizar_nome(nome)
     if not FORMATO.fullmatch(completo):
         return ocorrencias, [], 'Name não pode ser normalizado com segurança.'
     segmentos, desconhecidos, abreviados = _segmentar(completo, glossario, termo_nome if estado_nome in ('divergente', 'sem_complemento') else None)
+    desconhecidos_codigo, abreviacoes_rejeitadas = _analisar_codigo(
+        codigo,
+        glossario,
+    )
+    pendencias_vocabulario = []
     if desconhecidos:
-        add('AD026', 'nome', 'REQUER_ANALISE', 'Termos não cadastrados: ' + ', '.join(desconhecidos) + '.')
+        pendencias_vocabulario.append(
+            'termos desconhecidos no Name: ' + ', '.join(desconhecidos)
+        )
+    if desconhecidos_codigo:
+        pendencias_vocabulario.append(
+            'termos desconhecidos no Code: '
+            + ', '.join(desconhecidos_codigo)
+        )
+    if abreviacoes_rejeitadas:
+        pendencias_vocabulario.append(
+            'abreviações não autorizadas no Code: '
+            + ', '.join(abreviacoes_rejeitadas)
+        )
+    if pendencias_vocabulario:
+        add('AD026', 'nome_codigo', 'REQUER_ANALISE',
+            '; '.join(pendencias_vocabulario) + '.')
     if abreviados:
         add('AD024', 'nome', 'NOTIFICACAO', 'Name contém possíveis abreviações: ' + ', '.join(abreviados) + '. Confirmar os termos por extenso.')
         return ocorrencias, [], 'Name possivelmente abreviado; confirmar o conceito completo antes de sugerir Code.'
     if any(e in ('divergente', 'sem_complemento') for e in (estado_nome, estado_codigo)):
         return ocorrencias, [], 'Confirmar o significado e a classe antes de sugerir Code.'
-    atual = normalizar_nome(codigo) if isinstance(codigo, str) else ''
-    comparacao = _comparar(segmentos, atual)
-    if comparacao is None:
-        pendente = any(s[3] for s in segmentos)
-        gravidade = 'REQUER_ANALISE' if pendente or desconhecidos else 'NOTIFICACAO'
-        add('AD025', 'nome_codigo', gravidade, 'Code não corresponde ao Name pelas formas reconhecidas no glossário; verificar truncamento, abreviação ou divergência de conceito.')
+    if pendencias_vocabulario:
+        return ocorrencias, [], 'Vocabulário insuficiente para comparar semântica; nenhuma sugestão foi gerada.'
+    atual = normalizar_nome(codigo)
+    partes_codigo = atual.split('_')
+    if partes_codigo and partes_codigo[0] in PREFIXOS:
+        partes_codigo = partes_codigo[1:]
+    comparacao = _comparar(segmentos, '_'.join(partes_codigo))
+    if not comparacao:
+        add('AD025', 'nome_codigo', 'NOTIFICACAO',
+            'Name e Code contêm termos conhecidos, mas não representam a mesma sequência semântica.')
     else:
-        rejeicoes, reducoes = comparacao
-        if rejeicoes:
-            add('AD025', 'nome_codigo', 'NOTIFICACAO', 'Abreviações rejeitadas para o conceito: ' + ', '.join(f'{r} ({o})' for o,r in rejeicoes) + '.')
-        if reducoes and len(completo) <= limite:
-            add('AD025', 'nome_codigo', 'NOTIFICACAO', 'Name completo cabe no limite; verificar abreviação desnecessária ou exceção autorizada.')
+        return ocorrencias, [], None
     precisa = len(completo) > limite or completo != atual or codigo_original != atual
     if not precisa:
         return ocorrencias, [], None
     if len(completo) <= limite:
-        if comparacao is not None and not any(comparacao) and codigo_original == atual:
-            return ocorrencias, [], None
         candidatos = [{'codigo': completo, 'tamanho': len(completo), 'substituicoes': []}]
     else:
-        candidatos = _sugestoes(segmentos, limite, maximo)
+        partes_nome = completo.split('_')
+        prefixo = partes_nome[0] if partes_nome[0] in PREFIXOS else ''
+        limite_termos = limite - len(prefixo) - 1 if prefixo else limite
+        candidatos = _sugestoes(segmentos, limite_termos, maximo)
+        if prefixo:
+            for candidato in candidatos:
+                candidato['codigo'] = f"{prefixo}_{candidato['codigo']}"
+                candidato['tamanho'] = len(candidato['codigo'])
     candidatos = [c for c in candidatos if c['codigo'] != codigo_original]
     return ocorrencias, candidatos, None if candidatos else 'Nenhuma alternativa segura adicional dentro do limite com o glossário atual.'
 

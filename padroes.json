@@ -21,14 +21,28 @@
         "sq_",
         "tx_",
         "vl_",
-        "cd_"
+        "cd_",
+        "cg_",
+        "dd_",
+        "ds_",
+        "hr_"
     ],
     "auditoria": {
         "habilitada": true,
         "atributos_obrigatorios": [
             "id_usuario_inclusao",
             "ts_inclusao"
-        ]
+        ],
+        "transaction_id": {
+            "tabela": "tb_auditoria_transacao",
+            "schemas_auditoria": [
+                "dbmsaudit_curso",
+                "dbmsaudit_inst",
+                "dbmsaudit_oferta",
+                "dbmsaudit_user"
+            ],
+            "tipo": "uuid"
+        }
     },
     "termos_de_classe": {
         "data": [
