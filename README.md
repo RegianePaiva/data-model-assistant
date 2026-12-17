@@ -68,40 +68,56 @@ Sugestões usam somente formas oficiais do glossário. Os valores de `Name` e
 `Code` nunca são alterados pela validação. Em futura integração com Power BI,
 `Name` deve ser a fonte da nomenclatura amigável.
 
-## Comparação PDM–PostgreSQL
+## Comparação e análise dos modelos
 
-No Windows, execute na raiz do projeto:
-
-```powershell
-.\.venv\Scripts\python.exe .\comparar_modelo.py
-```
-
-Por padrão, o comando lê
-`modelos\mfd_sistec_oferta_pgsql_v6_em_elaboracao.pdm` e conecta ao PostgreSQL
-local usando `localhost:5432`, banco `postgres` e usuário `assistente_ad`.
-O cliente `psql` usa a autenticação local configurada pelo PostgreSQL
-(por exemplo, `pgpass.conf`); o programa não lê nem exibe o arquivo de senha.
-
-A extração consulta apenas `pg_catalog`, inicia uma transação
-`READ ONLY` e não lê dados de negócio nem modifica o banco. Caracteres
-inválidos para XML são removidos apenas da cópia em memória; o PDM não é
-reescrito.
-
-Os artefatos são gerados localmente em `modelos\catalogo_banco.json` e
-`relatorios\comparacao_<data-hora>.xlsx`. Esses caminhos e as configurações
-locais são ignorados pelo Git. O relatório consolida inventário, divergências,
-comentários, baseline, governança, dependências, sugestões e avisos.
-
-Para selecionar outro modelo:
+O fluxo centralizado seleciona os PDMs oficiais a partir de
+`config_local/modelos.json`; não depende de arquivos PDM nem de catálogos
+estáticos em `modelos/`. Para comparar todos os modelos selecionados com o
+PostgreSQL, incluindo as comparações de baseline:
 
 ```powershell
-.\.venv\Scripts\python.exe .\comparar_modelo.py --pdm .\caminho\modelo.pdm
+.\.venv\Scripts\python.exe .\gerenciar_modelos.py validar
 ```
 
-O caminho de baseline padrão é independente por modelo:
-`modelos\baselines\<nome-do-pdm>.json`. A baseline nunca é criada nem
-substituída automaticamente. Também é possível informar uma baseline aprovada
-explicitamente com `--baseline`.
+Para validar uma única pasta:
+
+```powershell
+.\.venv\Scripts\python.exe .\gerenciar_modelos.py validar --pasta microsservico_oferta
+```
+
+Para executar somente as regras de governança, sem consultar PostgreSQL:
+
+```powershell
+.\.venv\Scripts\python.exe .\gerenciar_modelos.py validar --somente-governanca
+```
+
+`validar_pdm.py` permanece como adaptador para essa validação offline.
+`comparar_modelo.py` também permanece como adaptador para o comando
+centralizado; ambos aceitam `--pasta`. Uma baseline JSON aprovada pode ser
+informada com `--baseline`, desde que esteja em `config_local/` e seja usada
+com uma única pasta.
+
+A extração PostgreSQL consulta somente `pg_catalog`, inicia uma transação
+`READ ONLY` e não lê dados de negócio nem altera o banco. O `psql` usa a
+autenticação local configurada (por exemplo, `pgpass.conf`); o programa não lê
+nem exibe o arquivo de senha. Caracteres inválidos para XML são removidos
+apenas da cópia em memória; o PDM não é reescrito.
+
+Catálogos operacionais e configurações permanecem em `config_local/`.
+Relatórios Excel e JSON são gerados em `relatorios/`, sem versionamento.
+
+Para inspecionar dependências de uma tabela do modelo selecionado:
+
+```powershell
+.\.venv\Scripts\python.exe -m componentes.impacto --pasta microsservico_oferta --tabela tb_oferta
+```
+
+O interpretador PowerDesigner também pode ser executado por pasta, usando o
+mesmo catálogo selecionado pelo gerenciador:
+
+```powershell
+.\.venv\Scripts\python.exe -m interpretadores.powerdesigner --pasta microsservico_oferta
+```
 
 ## Testes
 

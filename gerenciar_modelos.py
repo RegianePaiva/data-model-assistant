@@ -24,7 +24,7 @@ from componentes.governanca import (
     validar_governanca,
 )
 from componentes.glossario import carregar_glossario
-from componentes.relatorio_excel import exportar_comparacao
+from componentes.relatorio_excel import exportar_comparacao, exportar_excel
 from interpretadores import powerdesigner, postgresql
 
 
@@ -513,6 +513,38 @@ def executar_inventario(configuracao: Path) -> tuple[dict[str, Any], Path]:
     return inventario, caminho_inventario
 
 
+def obter_catalogo_selecionado(
+    microsservico: str,
+    configuracao: Path = CONFIG_PADRAO,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    inventario, _ = executar_inventario(configuracao)
+    detalhe = inventario["detalhes"].get(microsservico)
+    if detalhe is None:
+        raise ValueError(f"Microsserviço não configurado: {microsservico}")
+
+    estado = detalhe["inventario"]
+    caminho_selecionado = estado.get("modelo_selecionado")
+    if not caminho_selecionado:
+        conflitos = "; ".join(estado.get("conflitos", []))
+        detalhe_erro = conflitos or "Nenhum modelo foi selecionado."
+        raise ValueError(
+            f"Não há modelo selecionado para {microsservico}: {detalhe_erro}"
+        )
+
+    selecionado = next(
+        (
+            modelo for modelo in detalhe["modelos"]
+            if modelo.get("caminho") == caminho_selecionado
+        ),
+        None,
+    )
+    if selecionado is None or not isinstance(selecionado.get("catalogo"), dict):
+        raise ValueError(
+            f"O catálogo selecionado de {microsservico} não está disponível."
+        )
+    return selecionado["catalogo"], estado
+
+
 def imprimir_inventario(inventario: dict[str, Any]) -> None:
     cabecalhos = (
         "Microsserviço",
@@ -548,11 +580,11 @@ def imprimir_inventario(inventario: dict[str, Any]) -> None:
         print(" | ".join(valor.ljust(larguras[indice]) for indice, valor in enumerate(linha)))
 
 
-def _executar_validacao(
+def _selecionadas_para_validacao(
     configuracao: dict[str, Any],
     inventario: dict[str, Any],
     pasta_alvo: str | None,
-) -> tuple[list[dict[str, Any]], Path | None]:
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     selecionadas = [
         (pasta_config, inventario["detalhes"].get(pasta_config["nome"], {}))
         for pasta_config in configuracao["pastas"]
@@ -560,15 +592,16 @@ def _executar_validacao(
     ]
     if pasta_alvo and not any(item["nome"] == pasta_alvo for item, _ in selecionadas):
         raise ValueError(f"Pasta não configurada: {pasta_alvo}")
-    utilizaveis = [
+    return [
         (item, detalhe)
         for item, detalhe in selecionadas
         if detalhe.get("inventario", {}).get("modelo_selecionado")
     ]
-    if not utilizaveis:
-        print("Nenhum modelo selecionado sem ambiguidade para validar.")
-        return [], None
 
+
+def _carregar_regras_governanca() -> tuple[
+    dict[str, Any], dict[str, Any], Any
+]:
     padroes = carregar_json(BASE_DIR / "padroes.json")
     caminho_prefixos = BASE_DIR / "config_local" / "prefixos.json"
     prefixos = carregar_json(caminho_prefixos) if caminho_prefixos.is_file() else {}
@@ -579,7 +612,105 @@ def _executar_validacao(
         if caminho_glossario.is_file()
         else None
     )
+    return padroes, prefixos, glossario
 
+
+def _executar_governanca(
+    configuracao: dict[str, Any],
+    inventario: dict[str, Any],
+    pasta_alvo: str | None,
+    baseline_override: Path | None = None,
+) -> list[dict[str, Any]]:
+    utilizaveis = _selecionadas_para_validacao(
+        configuracao,
+        inventario,
+        pasta_alvo,
+    )
+    if not utilizaveis:
+        print("Nenhum modelo selecionado sem ambiguidade para validar.")
+        return []
+
+    padroes, prefixos, glossario = _carregar_regras_governanca()
+    if baseline_override is not None and pasta_alvo is None:
+        raise ValueError("--baseline exige selecionar uma única pasta com --pasta.")
+    catalogo_baseline_override = (
+        carregar_json(baseline_override) if baseline_override is not None else None
+    )
+
+    pasta_relatorios = caminho_local(configuracao.get("relatorios", "relatorios"))
+    pasta_relatorios.mkdir(parents=True, exist_ok=True)
+    resultados = []
+
+    for pasta_config, detalhe in utilizaveis:
+        inventario_pasta = detalhe["inventario"]
+        modelos = {modelo["caminho"]: modelo for modelo in detalhe["modelos"]}
+        selecionado = modelos[inventario_pasta["modelo_selecionado"]]
+        baseline = modelos.get(inventario_pasta["baseline_arquivo"])
+        catalogo_ativo = selecionado["catalogo"]
+        catalogo_baseline = (
+            catalogo_baseline_override
+            if catalogo_baseline_override is not None
+            else baseline["catalogo"] if baseline else None
+        )
+        governanca = validar_governanca(
+            catalogo_ativo,
+            catalogo_baseline,
+            padroes,
+            prefixos,
+            glossario,
+            configuracao.get("owners_em_elaboracao"),
+        )
+        if glossario is None:
+            governanca["avisos"].append(
+                "Glossário não encontrado; análise semântica desativada."
+            )
+        relatorio = {
+            **governanca,
+            "arquivo_modelo": selecionado["nome"],
+            "identificacao": inventario_pasta,
+        }
+        destino_excel = exportar_excel(
+            relatorio,
+            catalogo_ativo,
+            pasta_relatorios,
+        )
+        destino_json = pasta_relatorios / (
+            f"validacao_governanca_{pasta_config['nome']}_"
+            f"{datetime.now():%Y%m%d_%H%M%S_%f}.json"
+        )
+        salvar_json_atomico(relatorio, destino_json)
+        resultados.append({
+            "pasta": pasta_config["nome"],
+            "modelo": selecionado["nome"],
+            "governanca": len(governanca["resultados"]),
+            "relatorio_excel": str(destino_excel),
+            "relatorio_json": str(destino_json),
+            "resultados": governanca["resultados"],
+        })
+    return resultados
+
+
+def _executar_validacao(
+    configuracao: dict[str, Any],
+    inventario: dict[str, Any],
+    pasta_alvo: str | None,
+    baseline_override: Path | None = None,
+) -> tuple[list[dict[str, Any]], Path | None]:
+    utilizaveis = _selecionadas_para_validacao(
+        configuracao,
+        inventario,
+        pasta_alvo,
+    )
+    if not utilizaveis:
+        print("Nenhum modelo selecionado sem ambiguidade para validar.")
+        return [], None
+
+    padroes, prefixos, glossario = _carregar_regras_governanca()
+    if baseline_override is not None and pasta_alvo is None:
+        raise ValueError("--baseline exige selecionar uma única pasta com --pasta.")
+    catalogo_baseline_override = (
+        carregar_json(baseline_override) if baseline_override is not None else None
+    )
     banco_config = configuracao["postgres"]
     catalogo_banco = postgresql.extrair_catalogo(
         host=banco_config.get("host", "localhost"),
@@ -604,7 +735,11 @@ def _executar_validacao(
         baseline = modelos.get(inventario_pasta["baseline_arquivo"])
         elaboracao = modelos.get(inventario_pasta["elaboracao_arquivo"])
         catalogo_ativo = selecionado["catalogo"]
-        catalogo_baseline = baseline["catalogo"] if baseline else None
+        catalogo_baseline = (
+            catalogo_baseline_override
+            if catalogo_baseline_override is not None
+            else baseline["catalogo"] if baseline else None
+        )
         catalogo_elaboracao = elaboracao["catalogo"] if elaboracao else None
 
         governanca = validar_governanca(
@@ -648,7 +783,14 @@ def _executar_validacao(
         )
         relatorio["comparacao_baseline_postgresql"] = comparacao_baseline_banco
         relatorio["comparacao_baseline_elaboracao"] = diff_baseline_elaboracao
-        relatorio["identificacao"] = inventario_pasta
+        relatorio["identificacao"] = {
+            **inventario_pasta,
+            **(
+                {"baseline_arquivo": str(baseline_override)}
+                if baseline_override is not None
+                else {}
+            ),
+        }
         destino_excel = exportar_comparacao(relatorio, pasta_relatorios)
         destino_json = pasta_relatorios / (
             f"validacao_{pasta_config['nome']}_{datetime.now():%Y%m%d_%H%M%S_%f}.json"
@@ -684,7 +826,7 @@ def _executar_validacao(
     return resultados, destino_banco
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subcomandos = parser.add_subparsers(dest="comando", required=True)
     inventario_parser = subcomandos.add_parser(
@@ -701,8 +843,31 @@ def main() -> int:
         "--pasta",
         help="Nome de uma pasta configurada; sem esta opção valida todas.",
     )
-    argumentos = parser.parse_args()
+    validar_parser.add_argument(
+        "--somente-governanca",
+        action="store_true",
+        help="Valida regras AD sem consultar o PostgreSQL.",
+    )
+    validar_parser.add_argument(
+        "--baseline",
+        type=Path,
+        help="Baseline JSON opcional em config_local para uma única pasta.",
+    )
+    validar_parser.add_argument("--host")
+    validar_parser.add_argument("--porta", type=int)
+    validar_parser.add_argument("--banco")
+    validar_parser.add_argument("--usuario")
+    validar_parser.add_argument("--psql", type=Path)
+    argumentos = parser.parse_args(argv)
     try:
+        if argumentos.comando == "validar" and argumentos.baseline is not None:
+            if argumentos.pasta is None:
+                raise ValueError("--baseline exige selecionar uma única pasta com --pasta.")
+            raiz_local = (BASE_DIR / "config_local").resolve()
+            baseline_path = argumentos.baseline.resolve()
+            if not baseline_path.is_relative_to(raiz_local):
+                raise ValueError("--baseline deve estar dentro de config_local/.")
+
         inventario, caminho_inventario = executar_inventario(argumentos.config)
         imprimir_inventario(inventario)
         print(f"\nInventário JSON: {caminho_inventario}")
@@ -713,10 +878,41 @@ def main() -> int:
             ) else 0
 
         configuracao = carregar_configuracao(argumentos.config)
+        for chave in ("host", "porta", "banco", "usuario", "psql"):
+            valor = getattr(argumentos, chave)
+            if valor is not None:
+                configuracao["postgres"][chave] = valor
+
+        if argumentos.somente_governanca:
+            resultados_governanca = _executar_governanca(
+                configuracao,
+                inventario,
+                argumentos.pasta,
+                argumentos.baseline,
+            )
+            for item in resultados_governanca:
+                print(
+                    f"\n{item['pasta']}: {item['modelo']} — "
+                    f"{item['governanca']} ocorrências de governança."
+                )
+                print(f"Relatório Excel: {item['relatorio_excel']}")
+                print(f"Relatório JSON: {item['relatorio_json']}")
+            erros = any(
+                resultado.get("gravidade") == "ERRO"
+                and not resultado.get("em_elaboracao")
+                for item in resultados_governanca
+                for resultado in item["resultados"]
+            )
+            return 2 if any(
+                item["situacao_leitura"] == "FALHA"
+                for item in inventario["pastas"]
+            ) else 1 if erros else 0
+
         resultados, caminho_banco = _executar_validacao(
             configuracao,
             inventario,
             argumentos.pasta,
+            argumentos.baseline,
         )
         for item in resultados:
             print(

@@ -293,7 +293,7 @@ def extrair_catalogo(
 
 def salvar_catalogo(
     catalogo: dict[str, Any],
-    destino: str | Path = BASE_DIR / "modelos" / "catalogo_banco.json",
+    destino: str | Path = BASE_DIR / "config_local" / "catalogo_banco.json",
 ) -> Path:
     """Persiste o catálogo de metadados fora do versionamento do projeto."""
     caminho = Path(destino)

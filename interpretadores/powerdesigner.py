@@ -11,11 +11,6 @@ from typing import Any
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-PDM_PADRAO = (
-    BASE_DIR
-    / "modelos"
-    / "mfd_sistec_oferta_pgsql_v6_em_elaboracao.pdm"
-)
 
 
 def nome_tag(elemento: ET.Element) -> str:
@@ -499,26 +494,38 @@ def salvar_catalogo(
     return caminho
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pdm", type=Path, default=PDM_PADRAO)
     parser.add_argument(
-        "--saida",
-        type=Path,
-        default=BASE_DIR / "modelos" / "catalogo_pdm.json",
+        "--pasta",
+        required=True,
+        help="Microsserviço configurado em config_local/modelos.json.",
     )
-    argumentos = parser.parse_args()
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=BASE_DIR / "config_local" / "modelos.json",
+    )
+    parser.add_argument("--saida", type=Path)
+    argumentos = parser.parse_args(argv)
     try:
-        catalogo = ler_modelo(argumentos.pdm)
-        destino = salvar_catalogo(catalogo, argumentos.saida)
-    except FileNotFoundError as erro:
-        print(f"PDM001: {erro}")
-        return 1
-    except ET.ParseError as erro:
-        print(f"PDM002: XML inválido: {erro}")
-        return 1
-    except (OSError, UnicodeError) as erro:
-        print(f"PDM003: Não foi possível ler o PDM: {erro}")
+        from gerenciar_modelos import obter_catalogo_selecionado
+
+        catalogo, estado = obter_catalogo_selecionado(
+            argumentos.pasta,
+            argumentos.config,
+        )
+        pasta_local = BASE_DIR / "config_local"
+        destino = (
+            argumentos.saida.resolve()
+            if argumentos.saida is not None
+            else pasta_local / "catalogos" / f"{argumentos.pasta}.json"
+        )
+        if not destino.is_relative_to(pasta_local.resolve()):
+            raise ValueError("O catálogo deve ser salvo dentro de config_local/.")
+        destino = salvar_catalogo(catalogo, destino)
+    except (OSError, UnicodeError, ValueError, RuntimeError, ET.ParseError) as erro:
+        print(f"PDM003: Não foi possível carregar o modelo selecionado: {erro}")
         return 1
 
     print(f"Tabelas: {len(catalogo['tabelas'])}")
@@ -527,6 +534,8 @@ def main() -> int:
         + str(sum(len(tabela["atributos"]) for tabela in catalogo["tabelas"]))
     )
     print(f"Relacionamentos: {len(catalogo['relacionamentos'])}")
+    if estado.get("status_leitura") == "FALHA":
+        print("ATENÇÃO: foi utilizado o último catálogo válido preservado.")
     for problema in catalogo["problemas_leitura"]:
         print(
             f"{problema['codigo']}: {problema['mensagem']} "
