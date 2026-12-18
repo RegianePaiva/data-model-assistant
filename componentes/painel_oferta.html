@@ -1,0 +1,254 @@
+<style>
+main.estrutural > :is(#load,#note,.cards,section,details){display:none}
+#estrutura[hidden]{display:none}
+#estrutura td{min-width:150px;max-width:310px;white-space:pre-wrap;overflow-wrap:normal;word-break:normal;vertical-align:top}
+#estrutura td:nth-child(2){min-width:170px}
+#estrutura select{width:100%}
+#filtros{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(155px,1fr))}
+#filtros label{min-width:0}
+#metricas button{text-align:left;padding:12px;border-radius:12px}
+#metricas b{display:block;font-size:22px}
+#fontes{overflow-wrap:anywhere}
+#aviso{color:#895309}
+#estrutura td .trecho{max-height:5.9em;overflow:hidden;min-width:12em}
+#estrutura td:first-child .trecho{white-space:pre;max-width:25em;overflow:auto}
+#estrutura td button{font-size:12px;padding:4px 8px;margin-top:6px}
+#detalhesSQL pre{white-space:pre-wrap;max-height:62vh;overflow:auto}
+#estrutura td:nth-child(n+3){min-width:210px}
+</style>
+<div id="estrutura" hidden>
+<dialog id="detalhesSQL"><form method="dialog"><button style="float:right">Fechar</button></form>
+<h2>Detalhes da comparação</h2><pre id="expressao"></pre></dialog>
+<div class="flex space">
+<div class="flex"><button id="comparar">Comparações</button><button id="inventario">Em elaboração</button></div>
+<select id="modo" aria-label="Modalidade" style="width:auto"></select>
+</div>
+<p id="fontes"></p>
+<p id="aviso" role="status"></p>
+<p id="sobreposicao"></p>
+<div id="metricas" class="cards"></div>
+<section>
+<div id="filtros" class="pad"></div>
+<div class="flex pad"><input id="busca" type="search" placeholder="Pesquisar objeto, tabela ou coluna" aria-label="Pesquisar objetos" style="flex:1">
+<button id="limpar">Limpar filtros</button></div>
+<div class="scroll"><table><thead id="cabecalho"></thead><tbody id="corpo"></tbody></table></div>
+<div class="flex space pad"><small id="total" aria-live="polite"></small>
+<div class="flex"><button id="anterior">Anterior</button><span id="pagina"></span><button id="proxima">Próxima</button></div></div>
+</section>
+<p>Contagem por ocorrência na modalidade selecionada. A ausência de diferenças não comprova conformidade.</p>
+</div>
+<script type="application/json" id="relatorio">/*DADOS_OFERTA*/</script>
+<script>
+(() => {
+"use strict";
+const el = id => document.getElementById(id);
+const $ = seletor => document.querySelector(seletor);
+document.body.append(el("detalhesSQL"));
+const dados = JSON.parse(el("relatorio").textContent);
+const modos = {
+  baseline_postgresql:"Baseline × PostgreSQL",
+  elaboracao_postgresql:"Elaboração × PostgreSQL",
+  baseline_elaboracao:"Baseline × Elaboração",
+  origem_replica:"Origem × réplica", governanca_geracao:"Governança de geração"
+};
+const classes = {
+  DIVERGENCIA_ESTRUTURAL:"Estruturais", DIFERENCA_DOCUMENTACAO:"Documentais",
+  DIFERENCA_FORMATACAO:"Formatação", NAO_AVALIADA:"Não avaliadas", NAO_APLICAVEL:"Não aplicáveis"
+};
+const rotulos = {
+  tipo:"Tipo físico", comentario:"Comentário", comprimento:"Comprimento", precisao:"Precisão",
+  escala:"Escala", obrigatoriedade:"Obrigatoriedade", existencia:"Existência", default:"Valor padrão",
+  geracao:"Geração automática", modo_geracao:"Modo de identidade", definicoes:"Definição SQL",
+  metodos:"Método de acesso", cobertura:"Cobertura", PRIMARY_KEY:"Chave primária",
+  UNIQUE:"Chave única", FOREIGN_KEY:"Chave estrangeira", CHECK:"Restrição CHECK",
+  INDEX:"Índice", TABELA:"Tabela", COLUNA:"Coluna", NEGOCIO:"Negócio", AUDITORIA:"Auditoria",
+  REPLICACAO:"Replicação", EM_ELABORACAO:"Em elaboração", NAO_CLASSIFICADA:"Não classificada",
+  negocio:"Negócio", auditoria:"Auditoria", em_elaboracao:"Em elaboração", sincronizacao:"Sincronização",
+  nao_classificado:"Não classificado"
+};
+const titulo = x => Object.hasOwn(rotulos,x) ? rotulos[x] : x;
+const campos = {perfil:"Finalidade",tipo_objeto:"Tipo de objeto",schema:"Schema", categoria_schema:"Categoria", tabela:"Tabela", coluna:"Coluna",
+  objeto:"Objeto", propriedade:"Propriedade", classificacao:"Classificação"};
+const estados = {AUSENTE:"Ausente", NAO_APLICA:"Fonte indisponível", NAO_AVALIADO:"Não avaliado",
+  NAO_APLICAVEL:"Não aplicável"};
+const inventario = dados.inventario_em_elaboracao.flatMap(t =>
+  (t.colunas.length ? t.colunas : [{}]).map(c => ({schema:t.schema,tabela:t.tabela,...c})));
+const modo = el("modo"), busca = el("busca"), limite = 30;
+let separado = false, pagina = 0, linhas, filtros;
+function valor(r, fonte) {
+  if (r.modalidade==="origem_replica") {
+    if (fonte==="em_elaboracao") return [r.tabela_origem,r.campo_origem].filter(Boolean).join(".") || "—";
+    return (fonte==="baseline" ? r.valor_origem : r.valor_replica) ?? "—";
+  }
+  const v = r["valor_"+fonte], estado = r["estado_"+fonte];
+  if (estado !== "AVALIADO") return estados[estado] || estado || "Sem informação";
+  if (v === null) return "Nulo";
+  if (typeof v === "boolean") return v ? "Sim" : "Não";
+  if (typeof v === "object") return "Consulte o diagnóstico técnico no JSON";
+  if (r.propriedade==="geracao" || r.propriedade==="modo_geracao")
+    return ({sequence:"Sequência",identity:"Identidade",nenhuma:"Sem geração",always:"Sempre",by_default:"Por padrão"})[v] || v;
+  return v === "" ? '""' : String(v);
+}
+function linha(destino, tag, valores) {
+  const tr = destino.insertRow();
+  for (const v of valores) {
+    const celula = document.createElement(tag);
+    const trecho = document.createElement("div");
+    trecho.className = "trecho";
+    trecho.textContent = v ?? "—";
+    celula.append(trecho);
+    tr.append(celula);
+  }
+}
+function iniciar(aba) {
+  separado = aba;
+  modo.hidden = aba;
+  el("comparar").classList.toggle("on",!aba);
+  el("inventario").classList.toggle("on",aba);
+  el("inventario").setAttribute("aria-pressed",aba);
+  el("comparar").setAttribute("aria-pressed",!aba);
+  const resumo = dados.modalidades[modo.value];
+  const aviso = aba ? (dados.modalidades.elaboracao_postgresql.status !== "APLICAVEL" ?
+    "Modelo em elaboração indisponível." : "") :
+    (resumo.status === "APLICAVEL" ? "" : resumo.motivo || "Modalidade indisponível.");
+  el("aviso").textContent = aviso;
+  const grupos = resumo.colunas_geracao_default;
+  el("sobreposicao").textContent = aba || !grupos ? "" :
+    grupos.length+" colunas com diferenças de geração, modo ou valor padrão na modalidade completa.";
+  linhas = aba ? inventario : dados.diferencas.filter(r => r.modalidade === modo.value);
+  busca.value = "";
+  filtros = {};
+  el("filtros").replaceChildren();
+  for (const [k,nome] of Object.entries(campos)) {
+    if (aba && !["schema","tabela","coluna"].includes(k)) continue;
+    const label = document.createElement("label");
+    label.textContent = nome;
+    const s = document.createElement("select");
+    s.id = k;
+    if (k==="classificacao") {
+      s.add(new Option("Principais",""));
+      s.add(new Option("Todas","todas"));
+    } else s.add(new Option("Todos",""));
+    const opcoes = k === "classificacao" ? Object.keys(classes) :
+      [...new Set(linhas.map(r=>r[k]).filter(Boolean))].sort();
+    for (const v of opcoes) s.add(new Option(k==="classificacao" ? classes[v] : ["propriedade","perfil","tipo_objeto","categoria_schema"].includes(k) ? titulo(v) : v,v));
+    s.onchange = () => mostrar();
+    filtros[k] = s;
+    label.append(s);
+    el("filtros").append(label);
+  }
+  el("cabecalho").replaceChildren();
+  linha(el("cabecalho"),"th",aba ? ["Schema","Tabela","Coluna","Tipo"] :
+    ["Objeto","Propriedade / classificação",...fontes(),"Motivo"]);
+  mostrar();
+}
+function fontes() {
+  return modo.value==="origem_replica" ? ["Origem / requisito","Mapeamento","Réplica"] :
+    ["Baseline","Em elaboração","PostgreSQL"];
+}
+function mostrar(p=0) {
+  pagina = p;
+  el("corpo").closest(".scroll").scrollTop = 0;
+  const q = busca.value.trim().toLowerCase();
+  const base = linhas.filter(r => Object.entries(filtros).every(([k,s]) =>
+    k==="classificacao" || !s.value || r[k]===s.value) &&
+    [r.schema,r.tabela,r.coluna,r.objeto,r.tipo_objeto].join(" ").toLowerCase().includes(q));
+  const classe = filtros.classificacao?.value;
+  const visivel = k => separado || classe==="todas" ||
+    (classe ? classe===k : !["NAO_APLICAVEL","DIFERENCA_FORMATACAO"].includes(k));
+  const lista = base.filter(r=>visivel(r.classificacao));
+  selecao = lista;
+  $(".primary").disabled = !lista.length;
+  const indisponivel = !!el("aviso").textContent;
+  el("metricas").replaceChildren();
+  if (!separado && !indisponivel) for (const [k,nome] of Object.entries(classes)) {
+    if (!visivel(k)) continue;
+    const b = document.createElement("button"), n = document.createElement("b");
+    n.textContent = lista.filter(r=>r.classificacao===k).length;
+    b.append(nome,n);
+    b.classList.toggle("on",classe===k);
+    b.setAttribute("aria-pressed",classe===k);
+    b.onclick = () => { filtros.classificacao.value = classe===k ? "" : k; mostrar(); };
+    el("metricas").append(b);
+  }
+  el("total").textContent = indisponivel ? "" : separado ?
+    new Set(lista.map(r=>r.tabela)).size+" tabelas · "+lista.filter(r=>r.coluna).length+" colunas fora da contagem de implantação" :
+    lista.length+" ocorrências exibidas de "+linhas.length+" disponíveis · "+base.length+" antes da classificação";
+  const corpo = el("corpo");
+  corpo.replaceChildren();
+  for (const r of lista.slice(p*limite,(p+1)*limite)) {
+    const valores = separado ? [r.schema,r.tabela,r.coluna,r.tipo] : [
+      r.schema+"."+r.tabela+(r.objeto!==r.tabela ? "\n"+r.objeto : "")+"\n"+titulo(r.tipo_objeto)+" · "+titulo(r.perfil),
+      titulo(r.propriedade)+"\n"+classes[r.classificacao],valor(r,"baseline"),valor(r,"em_elaboracao"),
+      valor(r,"postgresql"),r.motivo];
+    linha(corpo,"td",valores);
+    if (!separado) {
+      const botao = document.createElement("button");
+      botao.textContent = r.propriedade==="definicoes" ? "Ver expressão SQL" : "Ver detalhes";
+      botao.onclick = () => {
+        const cab = ["Objeto","Propriedade",...fontes(),"Motivo"];
+        el("expressao").textContent = valores.map((v,i)=>cab[i]+"\n"+v).join("\n\n")+
+          (r.coluna ? "\n\nColunas\n"+r.coluna : "")+
+          ["baseline","elaboracao","postgresql"].map((f,i)=>r["default_"+f] ?
+            "\n\nValor padrão · "+fontes()[i]+"\n"+r["default_"+f] : "").join("");
+        el("detalhesSQL").showModal();
+      };
+      corpo.lastElementChild.cells[1].append(botao);
+    }
+  }
+  el("pagina").textContent = lista.length ? (p+1)+" / "+Math.ceil(lista.length/limite) : "";
+  el("anterior").disabled = !p;
+  el("proxima").disabled = (p+1)*limite>=lista.length;
+}
+
+el("fontes").textContent = "Baseline: "+(dados.arquivo_baseline || "indisponível")+
+  " | Elaboração: "+(dados.arquivo_em_elaboracao || "indisponível")+" | PostgreSQL: "+dados.banco;
+for (const [k,nome] of Object.entries(modos)) if (dados.modalidades[k]) modo.add(new Option(nome,k));
+modo.value = Object.keys(modos).find(k=>dados.modalidades[k]?.status==="APLICAVEL") || modo.value;
+modo.onchange = el("comparar").onclick = () => iniciar(false);
+el("inventario").onclick = () => iniciar(true);
+el("limpar").onclick = () => iniciar(separado);
+busca.oninput = () => mostrar();
+el("anterior").onclick = () => mostrar(pagina-1);
+el("proxima").onclick = () => mostrar(pagina+1);
+let selecao = [];
+const abaEstrutural = document.createElement("button");
+abaEstrutural.textContent = "Comparação estrutural";
+abaEstrutural.onclick = abrirEstrutura;
+if (typeof init === "function") {
+  const original = init;
+  init = function(i) {
+    $("main").classList.remove("estrutural");
+    el("estrutura").hidden = true;
+    $(".primary").onclick = save;
+    original(i);
+    abaEstrutural.classList.remove("on");
+    $("nav").append(abaEstrutural);
+  };
+}
+$("nav").append(abaEstrutural);
+abrirEstrutura();
+
+function abrirEstrutura() {
+  $("main").classList.add("estrutural");
+  el("estrutura").hidden = false;
+  $("nav").querySelectorAll("button").forEach(b=>b.classList.toggle("on",b===abaEstrutural));
+  const data = new Date(dados.gerado_em).toLocaleString("pt-BR", {
+    timeZone:"America/Sao_Paulo",dateStyle:"short",timeStyle:"medium"
+  });
+  el("source").textContent = "Última atualização: "+data+" (Brasília) · "+dados.origem;
+  $(".primary").onclick = exportar;
+  iniciar(false);
+}
+function exportar() {
+  const cab = separado ? ["Schema","Tabela","Coluna","Tipo"] :
+    ["Modalidade","Schema","Categoria","Tabela","Coluna","Objeto","Propriedade","Classificação",...fontes(),"Motivo"];
+  const linhasExcel = selecao.map(r=>separado ? [r.schema,r.tabela,r.coluna,r.tipo] :
+    [modos[r.modalidade],r.schema,r.categoria_schema,r.tabela,r.coluna,r.objeto,titulo(r.propriedade),classes[r.classificacao],
+     valor(r,"baseline"),valor(r,"em_elaboracao"),valor(r,"postgresql"),r.motivo]);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([cab,...linhasExcel]),"Comparação");
+  XLSX.writeFile(wb,dados.origem.replace(/\.json$/i,".xlsx"));
+}
+})();
+</script>

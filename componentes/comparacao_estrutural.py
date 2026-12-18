@@ -11,17 +11,20 @@ from pathlib import Path
 from typing import Any
 
 from .comparador import (
-    _normalizar_check,
     _normalizar_expressao,
     _parse_tipo,
     comparar_catalogos,
 )
 from .escopo import owner_em_elaboracao, owners_em_elaboracao_configurados
+from .objetos_sql import ROTULOS, comparar_objetos, inventariar
+from .perfis import PERFIS, perfil, politica, validar_politicas
+from .metodos_indices import comparar_indices, descrever
 
 
 EntityKey = tuple[str, str, str, str]
 FieldKey = tuple[EntityKey, str]
 CATEGORIAS_SCHEMA = {
+    *PERFIS, "replicacao", "nao_classificada",
     "negocio",
     "sincronizacao",
     "auditoria",
@@ -74,7 +77,28 @@ def carregar_classificacoes_schemas(caminho: Path) -> dict[str, Any]:
     padrao = dados.get("padrao", "nao_classificado")
     if padrao not in CATEGORIAS_SCHEMA:
         raise ValueError(f"Categoria padrão de schema inválida: {padrao!r}.")
-    return {"classificacoes": classificacoes, "padrao": padrao}
+    for bloco in ("perfis", "tabelas"):
+        if not isinstance(dados.get(bloco, {}), dict):
+            raise ValueError(f"{bloco} deve ser um objeto.")
+        for chave, regra in dados.get(bloco, {}).items():
+            if not isinstance(regra, dict) or (bloco == "tabelas" and chave.count(".") != 1):
+                raise ValueError(f"Regra inválida em {bloco}: {chave}")
+            if bloco == "perfis" and chave not in PERFIS:
+                raise ValueError(f"Perfil inválido: {chave}")
+            if "perfil" in regra:
+                perfil(regra["perfil"])
+            if "origem" in regra and (not isinstance(regra["origem"], str)
+                                      or regra["origem"].count(".") != 1):
+                raise ValueError(f"Origem inválida em {chave}. Use schema.tabela.")
+            for campo in ("campos", "tecnicos"):
+                mapa = regra.get(campo, {})
+                if not isinstance(mapa, dict) or not all(isinstance(v, str) and v for v in mapa.values()):
+                    raise ValueError(f"Mapeamento inválido em {chave}.{campo}")
+            for campo in ("identificadores", "copiados", "ids_tecnicos", "permitir_geracao"):
+                valores = regra.get(campo, [])
+                if not isinstance(valores, list) or not all(isinstance(v, str) for v in valores):
+                    raise ValueError(f"Lista inválida em {chave}.{campo}")
+    return {**dados, "padrao": padrao}
 
 
 def classificar_schema(schema: str, configuracao: dict[str, Any]) -> str:
@@ -124,7 +148,7 @@ def _normalizar_default(valor: Any, tipo_original: Any = None) -> Any:
     texto = _normalizar_expressao(valor)
     if tipo in {"serial", "serial2", "serial4", "serial8", "smallserial", "bigserial"}:
         return "SEQUENCE_DEFAULT"
-    if texto and texto.casefold().startswith("nextval("):
+    if texto and re.match(r"^(?:pg_catalog\.)?nextval\s*\(", texto, re.I):
         return "SEQUENCE_DEFAULT"
     if tipo in {"bool", "boolean"} and texto:
         booleano = texto.casefold()
@@ -146,7 +170,7 @@ def _geracao_pdm(coluna: dict[str, Any]) -> Valor | None:
     if coluna.get("identity") is True:
         return Valor("identity")
     default = str(coluna.get("default") or "").strip().casefold()
-    if default.startswith("nextval("):
+    if re.match(r"^(?:pg_catalog\.)?nextval\s*\(", default):
         return Valor("sequence")
     if coluna.get("identity") is False:
         return Valor("nenhuma")
@@ -160,16 +184,16 @@ def _geracao_postgresql(coluna: dict[str, Any]) -> tuple[Valor, Valor]:
     if identidade == "d":
         return Valor("identity"), Valor("by_default")
     default = str(coluna.get("default") or "").strip().casefold()
-    if default.startswith("nextval("):
+    if re.match(r"^(?:pg_catalog\.)?nextval\s*\(", default):
         return Valor("sequence"), Valor(
             None,
             aplicavel=False,
-            motivo="O modo de geração não se aplica a uma sequence.",
+            motivo="O modo de identidade só se aplica quando ambas as colunas são IDENTITY.",
         )
     return Valor("nenhuma"), Valor(
         None,
         aplicavel=False,
-        motivo="O modo de geração não se aplica a uma coluna sem Identity.",
+        motivo="O modo de identidade só se aplica quando ambas as colunas são IDENTITY.",
     )
 
 
@@ -277,7 +301,7 @@ def _valores_coluna(
                     None,
                     aplicavel=False,
                     motivo=(
-                        "O modo de geração não se aplica sem Identity."
+                        "O modo de identidade só se aplica quando ambas as colunas são IDENTITY."
                     ),
                 )
 
@@ -293,265 +317,18 @@ def _valores_coluna(
     )
 
 
-def _canonizar_lista(itens: list[Any]) -> list[Any]:
-    return sorted(
-        itens,
-        key=lambda item: json.dumps(
-            item,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        ),
-    )
-
-
-def _extrair_checks_pdm(tabela: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
-    if "checks" not in tabela:
-        return [], False
-    definicoes = []
-    completa = True
-    for check in tabela.get("checks", []):
-        if not check.get("definicao_disponivel", check.get("definicao") is not None):
-            completa = False
-            continue
-        definicoes.append(
-            {
-                "escopo": check.get("escopo") or "tabela",
-                "colunas": list(check.get("colunas") or []),
-                "definicao": _normalizar_check(check.get("definicao")),
-            }
-        )
-    for coluna in tabela.get("atributos", []):
-        if "checks" not in coluna:
-            completa = False
-            continue
-        for check in coluna.get("checks", []):
-            if not check.get("definicao_disponivel", check.get("definicao") is not None):
-                completa = False
-                continue
-            definicoes.append(
-                {
-                    "escopo": "coluna",
-                    "colunas": [coluna.get("codigo")],
-                    "definicao": _normalizar_check(check.get("definicao")),
-                }
-            )
-    return _canonizar_lista(definicoes), completa
-
-
-def _registrar_constraints_pdm(
-    tabela: dict[str, Any],
-    chave_tabela: tuple[str, str],
-    relacionamentos: list[dict[str, Any]],
-    entidades: dict[EntityKey, dict[str, Valor]],
-) -> None:
-    schema, nome = chave_tabela
-    pk_key = (schema, nome, "PRIMARY_KEY", "PRIMARY KEY")
-    if "chave_primaria" not in tabela:
-        _adicionar(
-            entidades,
-            pk_key,
-            "definicoes",
-            None,
-            avaliado=False,
-            motivo="O leitor do PDM não extraiu a chave primária.",
-        )
-    else:
-        pk = tabela["chave_primaria"]
-        situacao = pk.get("situacao")
-        if situacao == "identificada" and all(pk.get("atributos") or []):
-            definicoes = [list(pk["atributos"])]
-            avaliado = True
-            motivo = ""
-        elif situacao == "nao_declarada":
-            definicoes, avaliado, motivo = [], True, ""
-        else:
-            definicoes, avaliado = None, False
-            motivo = "A referência da chave primária não foi resolvida."
-        _adicionar(
-            entidades,
-            pk_key,
-            "definicoes",
-            definicoes,
-            avaliado=avaliado,
-            motivo=motivo,
-        )
-
-    unique_key = (schema, nome, "UNIQUE", "UNIQUE")
-    if "chaves_unicas" not in tabela:
-        _adicionar(
-            entidades,
-            unique_key,
-            "definicoes",
-            None,
-            avaliado=False,
-            motivo="O leitor do PDM não extraiu as chaves UNIQUE.",
-        )
-    else:
-        chaves = tabela.get("chaves_unicas", [])
-        completa = all(
-            item.get("situacao") == "identificada"
-            and all(item.get("atributos") or [])
-            for item in chaves
-        )
-        _adicionar(
-            entidades,
-            unique_key,
-            "definicoes",
-            _canonizar_lista([list(item["atributos"]) for item in chaves])
-            if completa
-            else None,
-            avaliado=completa,
-            motivo="Há chave UNIQUE não resolvida." if not completa else "",
-        )
-
-    fk_key = (schema, nome, "FOREIGN_KEY", "FOREIGN KEY")
-    fks = [
-        item
-        for item in relacionamentos
-        if item.get("schema_filha") == schema
-        and item.get("tabela_filha") == nome
-    ]
-    fks_completas = all(
-        item.get("situacao") == "identificado"
-        and item.get("schema_pai")
-        and item.get("tabela_pai")
-        and item.get("schema_filha")
-        and item.get("tabela_filha")
-        and item.get("atributos")
-        and all(
-            join.get("atributo_pai") and join.get("atributo_filha")
-            for join in item.get("atributos", [])
-        )
-        for item in fks
-    )
-    definicoes_fk = [
-        {
-            "schema_origem": item.get("schema_filha"),
-            "tabela_origem": item.get("tabela_filha"),
-            "colunas_origem": [
-                join.get("atributo_filha") for join in item.get("atributos", [])
-            ],
-            "schema_destino": item.get("schema_pai"),
-            "tabela_destino": item.get("tabela_pai"),
-            "colunas_destino": [
-                join.get("atributo_pai") for join in item.get("atributos", [])
-            ],
-        }
-        for item in fks
-    ]
-    _adicionar(
-        entidades,
-        fk_key,
-        "definicoes",
-        _canonizar_lista(definicoes_fk) if fks_completas else None,
-        avaliado=fks_completas,
-        motivo="Há relacionamento FK não resolvido."
-        if not fks_completas
-        else "",
-    )
-
-    check_key = (schema, nome, "CHECK", "CHECK")
-    checks, checks_completos = _extrair_checks_pdm(tabela)
-    _adicionar(
-        entidades,
-        check_key,
-        "definicoes",
-        checks if checks_completos else None,
-        avaliado=checks_completos,
-        motivo="O leitor do PDM não extraiu todas as definições CHECK."
-        if not checks_completos
-        else "",
-    )
-
-    index_key = (schema, nome, "INDEX", "INDEX")
-    if "indices" not in tabela:
-        _adicionar(
-            entidades,
-            index_key,
-            "definicoes",
-            None,
-            avaliado=False,
-            motivo="O leitor do PDM não extraiu o inventário de índices.",
-        )
-        _adicionar(
-            entidades,
-            index_key,
-            "metodos",
-            None,
-            avaliado=False,
-            motivo="O método do índice não foi extraído do PDM.",
-        )
-    else:
-        indices = tabela.get("indices", [])
-        chaves_de_constraints = {
-            tuple(tabela.get("chave_primaria", {}).get("atributos") or [])
-        }
-        chaves_de_constraints.update(
-            tuple(item.get("atributos") or [])
-            for item in tabela.get("chaves_unicas", [])
-            if item.get("situacao") == "identificada"
-        )
-        indices = [
-            item
-            for item in indices
-            if not (
-                item.get("unico")
-                and tuple(item.get("colunas") or []) in chaves_de_constraints
-            )
-        ]
-        completos = all(
-            item.get("definicao_disponivel")
-            and item.get("unico") is not None
-            for item in indices
-        )
-        definicoes = []
-        for item in indices:
-            opcoes = str(item.get("opcoes_fisicas") or "")
-            match = re.search(r"\bwhere\b(.+)$", opcoes, re.IGNORECASE | re.DOTALL)
-            colunas_indice = [
-                {
-                    "nome": coluna,
-                    "expressao": None,
-                    "chave": True,
-                }
-                for coluna in item.get("colunas", [])
-            ]
-            definicoes.append(
-                {
-                    "colunas": colunas_indice,
-                    "unico": item.get("unico"),
-                    "predicado": _normalizar_check(match.group(1)) if match else None,
-                }
-            )
-        _adicionar(
-            entidades,
-            index_key,
-            "definicoes",
-            _canonizar_lista(definicoes) if completos else None,
-            avaliado=completos,
-            motivo="A definição de um índice não foi totalmente extraída."
-            if not completos
-            else "",
-        )
-        if indices:
-            _adicionar(
-                entidades,
-                index_key,
-                "metodos",
-                None,
-                avaliado=False,
-                motivo="O método do índice não foi extraído do PDM.",
-            )
-        else:
-            _adicionar(
-                entidades,
-                index_key,
-                "metodos",
-                None,
-                aplicavel=False,
-                motivo="A tabela não tem índices definidos no PDM.",
-            )
+def _registrar_objetos(tabela, chave, entidades, relacionamentos=None):
+    for tipo, objetos, indices in inventariar(tabela, *chave, relacionamentos):
+        entidade = (*chave, tipo, tipo.replace("_", " "))
+        _adicionar(entidades, entidade, "definicoes", objetos,
+                   avaliado=objetos is not None and not any(o.pendencia for o in objetos))
+        if tipo == "INDEX":
+            banco = relacionamentos is None
+            _adicionar(entidades, entidade, "metodos",
+                       [descrever(i, banco) for i in indices] or None,
+                       avaliado=objetos is not None, aplicavel=objetos is None or bool(indices),
+                       motivo="Inventário de índices indisponível." if objetos is None
+                       else "Não há índices independentes para comparar.")
 
 
 def _normalizar_catalogo(
@@ -559,6 +336,7 @@ def _normalizar_catalogo(
     *,
     banco: bool,
     owners_em_elaboracao: set[str],
+    config=None,
 ) -> CatalogoNormalizado:
     entidades: dict[EntityKey, dict[str, Valor]] = {}
     schemas: set[str] = set()
@@ -603,12 +381,7 @@ def _normalizar_catalogo(
                         banco=True,
                     )
 
-                _registrar_constraints_banco(
-                    schema,
-                    nome,
-                    tabela,
-                    entidades,
-                )
+                _registrar_objetos(tabela, chave_tabela, entidades)
         return CatalogoNormalizado(
             entidades,
             schemas,
@@ -631,6 +404,9 @@ def _normalizar_catalogo(
         else:
             tabelas_sem_owner.add(chave_tabela)
         em_elaboracao = owner_em_elaboracao(tabela, owners_em_elaboracao)
+        if config:
+            regra = politica(config, schema, nome, classificar_schema(schema, config))
+            em_elaboracao = em_elaboracao or regra["perfil"] == "EM_ELABORACAO"
         if em_elaboracao:
             tabelas_em_elaboracao.add(chave_tabela)
             inventario_em_elaboracao.append(
@@ -676,12 +452,7 @@ def _normalizar_catalogo(
                 banco=False,
             )
 
-        _registrar_constraints_pdm(
-            tabela,
-            chave_tabela,
-            relacionamentos,
-            entidades,
-        )
+        _registrar_objetos(tabela, chave_tabela, entidades, relacionamentos)
 
     return CatalogoNormalizado(
         entidades,
@@ -691,182 +462,6 @@ def _normalizar_catalogo(
         inventario_em_elaboracao,
         tabelas_por_chave,
     )
-
-
-def _registrar_constraints_banco(
-    schema: str,
-    nome: str,
-    tabela: dict[str, Any],
-    entidades: dict[EntityKey, dict[str, Valor]],
-) -> None:
-    constraints = tabela.get("constraints")
-    if not isinstance(constraints, list):
-        constraints = []
-        constraints_avaliadas = False
-    else:
-        constraints_avaliadas = True
-    indices = tabela.get("indices")
-    if not isinstance(indices, list):
-        indices = []
-        indices_avaliados = False
-    else:
-        indices_avaliados = True
-
-    colecoes = (
-        ("PRIMARY_KEY", "PRIMARY KEY", "PRIMARY KEY"),
-        ("UNIQUE", "UNIQUE", "UNIQUE"),
-        ("FOREIGN_KEY", "FOREIGN KEY", "FOREIGN KEY"),
-        ("CHECK", "CHECK", "CHECK"),
-    )
-    for kind, label, db_kind in colecoes:
-        key = (schema, nome, kind, label)
-        if not constraints_avaliadas:
-            _adicionar(
-                entidades,
-                key,
-                "definicoes",
-                None,
-                avaliado=False,
-                motivo="O PostgreSQL não retornou o inventário de constraints.",
-            )
-            continue
-        itens = [item for item in constraints if item.get("tipo") == db_kind]
-        if kind == "PRIMARY_KEY":
-            definicoes = [
-                list(item.get("colunas") or [])
-                for item in itens
-                if item.get("colunas")
-            ]
-            completa = len(definicoes) == len(itens)
-        elif kind == "UNIQUE":
-            definicoes = [
-                list(item.get("colunas") or [])
-                for item in itens
-                if item.get("colunas")
-            ]
-            completa = len(definicoes) == len(itens)
-        elif kind == "FOREIGN_KEY":
-            definicoes = [
-                {
-                    "schema_origem": schema,
-                    "tabela_origem": nome,
-                    "colunas_origem": list(item.get("colunas") or []),
-                    "schema_destino": item.get("schema_referenciado"),
-                    "tabela_destino": item.get("tabela_referenciada"),
-                    "colunas_destino": list(item.get("colunas_referenciadas") or []),
-                }
-                for item in itens
-            ]
-            completa = all(
-                item["colunas_origem"]
-                and item["schema_destino"]
-                and item["tabela_destino"]
-                and item["colunas_destino"]
-                for item in definicoes
-            )
-        else:
-            definicoes = [
-                {
-                    "colunas": list(item.get("colunas") or []),
-                    "definicao": _normalizar_check(item.get("definicao")),
-                }
-                for item in itens
-            ]
-            completa = all(item["definicao"] for item in definicoes)
-        _adicionar(
-            entidades,
-            key,
-            "definicoes",
-            _canonizar_lista(definicoes) if completa else None,
-            avaliado=completa,
-            motivo=f"Alguma definição {label} do PostgreSQL está incompleta."
-            if not completa
-            else "",
-        )
-
-    index_key = (schema, nome, "INDEX", "INDEX")
-    if not indices_avaliados:
-        _adicionar(
-            entidades,
-            index_key,
-            "definicoes",
-            None,
-            avaliado=False,
-            motivo="O PostgreSQL não retornou o inventário de índices.",
-        )
-        _adicionar(
-            entidades,
-            index_key,
-            "metodos",
-            None,
-            avaliado=False,
-            motivo="O PostgreSQL não retornou os métodos dos índices.",
-        )
-    else:
-        indices_validos = [
-            item for item in indices if not item.get("criado_por_constraint")
-        ]
-        completas = True
-        definicoes: list[dict[str, Any]] = []
-        metodos: list[str] = []
-        for indice in indices_validos:
-            colunas = indice.get("colunas")
-            if not colunas:
-                completas = False
-                continue
-            if any(not coluna.get("nome") for coluna in colunas):
-                completas = False
-                continue
-            definicoes.append(
-                {
-                    "colunas": [
-                        {
-                            "nome": coluna.get("nome"),
-                            "expressao": (
-                                None
-                                if coluna.get("expressao") == coluna.get("nome")
-                                else coluna.get("expressao")
-                            ),
-                            "chave": coluna.get("chave", True),
-                        }
-                        for coluna in colunas
-                        if coluna.get("chave", True)
-                    ],
-                    "unico": indice.get("unico"),
-                    "predicado": _normalizar_check(indice.get("predicado")),
-                }
-            )
-            metodos.append(indice.get("metodo"))
-        _adicionar(
-            entidades,
-            index_key,
-            "definicoes",
-            _canonizar_lista(definicoes) if completas else None,
-            avaliado=completas,
-            motivo="Há índice do PostgreSQL sem definição comparável."
-            if not completas
-            else "",
-        )
-        if indices_validos:
-            _adicionar(
-                entidades,
-                index_key,
-                "metodos",
-                _canonizar_lista(metodos),
-                avaliado=all(isinstance(item, str) and item for item in metodos),
-                motivo="O método de algum índice não foi extraído."
-                if any(not isinstance(item, str) or not item for item in metodos)
-                else "",
-            )
-        else:
-            _adicionar(
-                entidades,
-                index_key,
-                "metodos",
-                None,
-                aplicavel=False,
-                motivo="A tabela não tem índices comparáveis no PostgreSQL.",
-            )
 
 
 def _render_valor(valor: Valor | None, entidade_presente: bool) -> dict[str, Any]:
@@ -921,10 +516,12 @@ def _comparar_modalidade(
             "motivo": f"Não há catálogo para a fonte {ausente}.",
             "quantidade_diferencas": 0,
             "quantidade_nao_avaliadas": 0,
+            "quantidade_nao_aplicaveis": 0,
         }, []
 
     chaves = set(catalogo_a.entidades) | set(catalogo_b.entidades)
     resultados: list[dict[str, Any]] = []
+    auditoria_indices = []
     schemas_escopo: set[str] = set()
     if fonte_a != "postgresql":
         schemas_escopo.update(catalogo_a.schemas)
@@ -940,6 +537,9 @@ def _comparar_modalidade(
         if schema == "<SEM_OWNER>" or schema not in schemas_escopo:
             continue
         tabela_key = (schema, tabela)
+        if deployment and politica(classificacoes, schema, tabela, classificar_schema(
+                schema, classificacoes))["perfil"] == "EM_ELABORACAO":
+            continue
         if deployment and (
             tabela_key in catalogo_a.tabelas_em_elaboracao
             or tabela_key in catalogo_b.tabelas_em_elaboracao
@@ -972,6 +572,68 @@ def _comparar_modalidade(
                     continue
                 valor_a = (campos_a or {}).get(propriedade)
                 valor_b = (campos_b or {}).get(propriedade)
+
+            if propriedade == "definicoes":
+                colecoes = {}
+                for fonte, cat in fonte_catalogos.items():
+                    campo = cat.entidades.get(chave, {}).get(propriedade)
+                    colecoes[fonte] = campo.valor if campo else None
+                for codigo, cols, status, motivo, pares in comparar_objetos(
+                        tipo_objeto, colecoes, fonte_a, fonte_b):
+                    linha = dict(microsservico=pasta, schema=schema, tabela=tabela,
+                                 categoria_schema=classificar_schema(schema, classificacoes),
+                                 coluna=", ".join(cols) or None, objeto=codigo, tipo_objeto=tipo_objeto,
+                                 propriedade=propriedade, modalidade=nome_modalidade,
+                                 classificacao=status, motivo=motivo)
+                    for fonte in fontes:
+                        sufixo = "em_elaboracao" if fonte == "elaboracao" else fonte
+                        obj = pares.get(fonte)
+                        estado = "AVALIADO" if obj and obj.sql else "AUSENTE"
+                        if fontes[fonte] is None:
+                            estado = "NAO_APLICA"
+                        elif colecoes.get(fonte) is None or (obj and not obj.sql):
+                            estado = "NAO_AVALIADO"
+                        linha["valor_" + sufixo] = obj.sql if obj else None
+                        linha["estado_" + sufixo] = estado
+                    resultados.append(linha)
+                continue
+
+            if (propriedade == "metodos" and valor_a and valor_b
+                    and valor_a.avaliado and valor_b.avaliado
+                    and (valor_a.valor or valor_b.valor)):
+                listas = {}
+                for fonte, cat in fonte_catalogos.items():
+                    campo = cat.entidades.get(chave, {}).get("metodos")
+                    if campo and campo.avaliado:
+                        listas[fonte] = campo.valor or []
+                for codigo, status, motivo, pares in comparar_indices(listas, fonte_a, fonte_b):
+                    registro = {"schema": schema, "tabela": tabela, "objeto": codigo,
+                                "classificacao": status, "motivo": motivo, "fontes": pares}
+                    auditoria_indices.append(registro)
+                    if status == "IGUAL":
+                        continue
+                    linha = {
+                        "microsservico": pasta, "schema": schema, "tabela": tabela,
+                        "categoria_schema": classificar_schema(schema, classificacoes),
+                        "coluna": None, "tipo_objeto": "INDEX", "objeto": codigo,
+                        "propriedade": propriedade, "modalidade": nome_modalidade,
+                        "classificacao": status, "motivo": motivo, "evidencia_indices": pares,
+                    }
+                    for fonte in fontes:
+                        sufixo = "em_elaboracao" if fonte == "elaboracao" else fonte
+                        indice = pares.get(fonte)
+                        linha["valor_" + sufixo] = indice["metodo"] if indice else None
+                        if fontes[fonte] is None:
+                            estado = "NAO_APLICA"
+                        elif fonte not in listas or (not indice and status == "NAO_AVALIADA"):
+                            estado = "NAO_AVALIADO"
+                        elif not indice:
+                            estado = "AUSENTE"
+                        else:
+                            estado = "AVALIADO" if indice["metodo"] else "NAO_AVALIADO"
+                        linha["estado_" + sufixo] = estado
+                    resultados.append(linha)
+                continue
 
             if (
                 propriedade in {"comprimento", "precisao", "escala"}
@@ -1072,6 +734,53 @@ def _comparar_modalidade(
                 }
             )
 
+    geradas = {(i["schema"], i["tabela"], i["coluna"]): i for i in resultados
+               if i["propriedade"] == "geracao" and i["classificacao"] == "DIVERGENCIA_ESTRUTURAL"}
+    finais = []
+    for i in resultados:
+        a, b = [i["valor_" + ("em_elaboracao" if f == "elaboracao" else f)] for f in (fonte_a, fonte_b)]
+        if (i["propriedade"] == "default" and i["classificacao"] == "DIVERGENCIA_ESTRUTURAL"
+                and "SEQUENCE_DEFAULT" in (a, b) and None in (a, b)
+                and (i["schema"], i["tabela"], i["coluna"]) in geradas):
+            geracao = geradas[i["schema"], i["tabela"], i["coluna"]]
+            geracao["motivo"] = (
+                f"Geração por sequência em {ROTULOS[fonte_a if a else fonte_b]}. "
+                "A diferença de valor padrão decorre da mesma sequência."
+            )
+            for fonte, cat in fonte_catalogos.items():
+                tabela_fonte = cat.tabelas_por_chave.get((i["schema"], i["tabela"]), {})
+                pg = fonte == "postgresql"
+                colunas = tabela_fonte.get("colunas" if pg else "atributos", [])
+                geracao["default_" + fonte] = next(
+                    (c.get("default") for c in colunas if c.get("nome" if pg else "codigo") == i["coluna"]), None)
+            continue
+        if not i["motivo"]:
+            i["motivo"] = _explicar(i, a, b, fonte_a, fonte_b)
+        finais.append(i)
+    return {**_resumo(finais), "auditoria_metodos_indices": auditoria_indices}, finais
+
+
+def _explicar(item, a, b, esquerda, direita):
+    prop = item["propriedade"]
+    ausente = ROTULOS[esquerda if not a else direita]
+    if prop == "existencia":
+        return f"{'Tabela' if item['tipo_objeto'] == 'TABELA' else 'Coluna'} ausente em {ausente}."
+    if prop == "comentario":
+        if item["classificacao"] == "DIFERENCA_FORMATACAO":
+            if re.findall(r"[\r\n]+", a or "") != re.findall(r"[\r\n]+", b or "") or (
+                    re.sub(r"[ \t]+", " ", a or "").strip(" ") != re.sub(r"[ \t]+", " ", b or "").strip(" ")):
+                return "Quebras de linha diferentes com o mesmo conteúdo."
+            return "Espaços adicionais ou tabulações com o mesmo conteúdo."
+        if not (a or "").strip() or not (b or "").strip():
+            return f"Comentário ausente em {ROTULOS[esquerda if not (a or '').strip() else direita]}."
+        return "Conteúdo dos comentários diferente após normalizar o espaçamento."
+    rotulo = {"tipo": "Tipo físico", "comprimento": "Comprimento", "escala": "Escala",
+              "precisao": "Precisão", "default": "Valor padrão", "geracao": "Geração automática",
+              "modo_geracao": "Modo de identidade", "obrigatoriedade": "Obrigatoriedade"}[prop]
+    return f"{rotulo} diferente entre {ROTULOS[esquerda]} e {ROTULOS[direita]}."
+
+
+def _resumo(resultados):
     total_nao_avaliadas = sum(
         item["classificacao"] == "NAO_AVALIADA"
         for item in resultados
@@ -1105,7 +814,7 @@ def _comparar_modalidade(
         ],
         "quantidade_nao_avaliadas": total_nao_avaliadas,
         "quantidade_nao_aplicaveis": total_nao_aplicaveis,
-    }, resultados
+    }
 
 
 def _motivo_categoria(
@@ -1151,6 +860,7 @@ def comparar_catalogos_detalhados(
                 catalogo,
                 banco=nome == "postgresql",
                 owners_em_elaboracao=owners,
+                config=classificacoes_schemas,
             )
             if catalogo is not None
             else None
@@ -1171,7 +881,44 @@ def comparar_catalogos_detalhados(
             classificacoes_schemas,
         )
         modalidades[nome] = resumo
+        geracao = {}
+        for item in itens:
+            if (item["classificacao"] == "DIVERGENCIA_ESTRUTURAL"
+                    and item["propriedade"] in {"geracao", "modo_geracao", "default"}):
+                chave = (item["schema"], item["tabela"], item["coluna"])
+                geracao.setdefault(chave, []).append(item["propriedade"])
+        if resumo["status"] == "APLICAVEL":
+            resumo["colunas_geracao_default"] = [
+                {"schema": s, "tabela": t, "coluna": c, "propriedades": sorted(props)}
+                for (s, t, c), props in sorted(geracao.items())
+            ]
         diferencas.extend(itens)
+
+    regras = {}
+    for f in ("baseline", "elaboracao"):
+        cat = normalizados[f]
+        if cat:
+            for s, t in cat.tabelas_por_chave:
+                regra = politica(classificacoes_schemas, s, t, classificar_schema(s, classificacoes_schemas))
+                if (s, t) in cat.tabelas_em_elaboracao:
+                    regra["perfil"] = "EM_ELABORACAO"
+                regras[s, t] = regra
+    extras = validar_politicas(catalogos, regras)
+    for modo in ("origem_replica", "governanca_geracao"):
+        itens = [i for i in extras if i["modalidade"] == modo]
+        if modo == "governanca_geracao" or any(r["perfil"] == "REPLICACAO" for r in regras.values()):
+            modalidades[modo] = _resumo(itens)
+            diferencas.extend(itens)
+        else:
+            modalidades[modo] = {
+                **_resumo([]), "status": "NAO_APLICA",
+                "motivo": "Não há tabelas classificadas como replicação neste modelo.",
+            }
+    for i in diferencas:
+        s, t = i["schema"], i["tabela"]
+        categoria = classificar_schema(s, classificacoes_schemas)
+        i.update(microsservico=microsservico, categoria_schema=categoria,
+                 perfil=regras.get((s, t), politica(classificacoes_schemas, s, t, categoria))["perfil"])
 
     comparacoes_existentes: dict[str, Any] = {}
     for nome, modelo in (("baseline_postgresql", baseline), ("elaboracao_postgresql", elaboracao)):
@@ -1250,6 +997,15 @@ def comparar_catalogos_detalhados(
         "modalidades": modalidades,
         "inventario_em_elaboracao": inventario_elaboracao,
         "tabelas_sem_owner": tabelas_sem_owner,
+        "mapa_tabelas": {
+            fonte: [
+                {"schema": s, "tabela": t}
+                for s, t in sorted(cat.tabelas_por_chave)
+                if (s, t) not in cat.tabelas_em_elaboracao and s != "<SEM_OWNER>"
+            ]
+            for fonte, cat in normalizados.items()
+            if fonte != "postgresql" and cat is not None
+        },
         "comparador_existente": comparacoes_existentes,
         "quantidade_diferencas": sum(
             item["classificacao"]
@@ -1291,6 +1047,14 @@ def exportar_comparacao_estrutural(
         "microsservico",
         "schema",
         "categoria_schema",
+        "perfil",
+        "tabela_origem",
+        "campo_origem",
+        "valor_origem",
+        "valor_replica",
+        "default_baseline",
+        "default_elaboracao",
+        "default_postgresql",
         "tabela",
         "coluna",
         "objeto",
@@ -1305,6 +1069,7 @@ def exportar_comparacao_estrutural(
         "estado_postgresql",
         "classificacao",
         "motivo",
+        "evidencia_indices",
     ]
     with caminho_csv.open("w", encoding="utf-8-sig", newline="") as arquivo:
         escritor = csv.DictWriter(arquivo, fieldnames=colunas, extrasaction="ignore")

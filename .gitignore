@@ -34,6 +34,8 @@ backup_*.sql
 
 # Relatórios gerados
 relatorios/
+# Template aprovado com metadados internos incorporados
+/templates/painel-oferta.html
 comparacao_*.xlsx
 governanca_*.xlsx
 validacao_*.json

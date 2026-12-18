@@ -29,6 +29,9 @@ from componentes.governanca import (
     validar_governanca,
 )
 from componentes.glossario import carregar_glossario
+from componentes.painel_oferta import gerar_painel, usa_painel
+from componentes.publicacao import abrir_painel, publicar_painel
+from componentes.piloto import consolidar, previa_retencao
 from componentes.relatorio_excel import exportar_comparacao, exportar_excel
 from interpretadores import powerdesigner, postgresql
 
@@ -863,6 +866,7 @@ def _executar_comparacao_estrutural(
     pasta_relatorios = caminho_local(configuracao.get("relatorios", "relatorios"))
     resultados = []
 
+    lote = []
     for pasta_config in pastas:
         detalhe = inventario["detalhes"].get(pasta_config["nome"])
         if detalhe is None:
@@ -916,6 +920,14 @@ def _executar_comparacao_estrutural(
             relatorio,
             pasta_relatorios,
         )
+        if inventario_pasta.get("situacao_leitura") == "OK":
+            lote.append(relatorio)
+        painel = None
+        if usa_painel(pasta_config["nome"]):
+            if inventario_pasta.get("situacao_leitura") == "FALHA":
+                print("Oferta: falha no inventário. Painel não gerado.")
+            else:
+                painel = gerar_painel(caminho_json)
         resultados.append({
             "pasta": pasta_config["nome"],
             "status": "GERADO",
@@ -929,13 +941,58 @@ def _executar_comparacao_estrutural(
             "nao_aplicaveis": relatorio["quantidade_nao_aplicaveis"],
             "relatorio_json": str(caminho_json),
             "relatorio_csv": str(caminho_csv),
+            "painel_html": str(painel) if painel else None,
         })
+    if pasta_alvo is None and lote:
+        resumo = consolidar(lote, {s["nome"] for s in catalogo_banco["schemas"]})
+        resumo["nao_processados"] = sorted({p["nome"] for p in pastas} - set(resumo["modelos"]))
+        resumo["relatorios"] = [Path(r["relatorio_json"]).name for r in resultados
+                                 if r["pasta"] in resumo["modelos"]]
+        destino = pasta_relatorios / f"consolidado_estrutural_{datetime.now():%Y%m%d_%H%M%S_%f}.json"
+        salvar_json_atomico(resumo, destino)
+        print(f"Consolidado: {destino}")
     return resultados
+
+
+def executar_conhecimento(argumentos):
+    from componentes.conhecimento import produzir
+
+    config = carregar_configuracao(argumentos.config)
+    negocio = [p for p in config["pastas"] if p["categoria"] == "negocio"]
+    if not negocio:
+        raise ValueError("Não há modelos de negócio configurados.")
+    # Seleção oficial em memória. Não atualiza os arquivos do inventário operacional.
+    estado = _carregar_estado(caminho_local(config.get("estado", PADRAO_ESTADO)))
+    inventario = _gerar_inventario({**config, "pastas": negocio}, estado)
+    modelos = {}
+    for nome, detalhe in inventario["detalhes"].items():
+        info = detalhe["inventario"]
+        selecionado = next((m for m in detalhe["modelos"]
+                            if m["caminho"] == info["modelo_selecionado"]), None)
+        if info["situacao_leitura"] != "OK" or not selecionado or not selecionado["catalogo"]["tabelas"]:
+            raise ValueError(f"Seleção incompleta em {nome}. Catálogo anterior preservado.")
+        modelos[nome] = selecionado["catalogo"]
+    destino, resumo = produzir(
+        modelos, carregar_classificacoes_schemas(argumentos.classificacao_schemas),
+        config.get("owners_em_elaboracao"), caminho_local(config.get("relatorios", "relatorios")),
+        BASE_DIR / "config_local", salvar_json_atomico, argumentos.completo,
+    )
+    print(f"{resumo['ativas']} tabelas atuais, {resumo['exibidas']} em revisão no relatório.")
+    print(f"JSON: {destino}")
+    print(f"Excel: {destino.with_suffix('.xlsx')}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subcomandos = parser.add_subparsers(dest="comando", required=True)
+    conhecimento = subcomandos.add_parser("catalogar", help="Diagnostica a função das tabelas dos PDMs de negócio.")
+    conhecimento.add_argument("--config", type=Path, default=CONFIG_PADRAO)
+    conhecimento.add_argument("--classificacao-schemas", type=Path, default=BASE_DIR / PADRAO_CLASSIFICACAO_SCHEMAS)
+    conhecimento.add_argument("--completo", action="store_true", help="Inclui confirmações sem alterações.")
+    previa = subcomandos.add_parser("previa-retencao", help="Simula retenção sem excluir arquivos.")
+    previa.add_argument("--manter", type=int, required=True, help="Execuções estruturais por modelo.")
+    previa.add_argument("--config", type=Path, default=CONFIG_PADRAO)
     inventario_parser = subcomandos.add_parser(
         "inventario",
         help="Atualiza e exibe o inventário e o estado local dos hashes.",
@@ -947,6 +1004,10 @@ def main(argv: list[str] | None = None) -> int:
     comparacao_estrutural_parser = subcomandos.add_parser(
         "comparar-estrutural",
         help="Gera comparação física detalhada PDM/PostgreSQL em JSON e CSV.",
+    )
+    comparacao_estrutural_parser.add_argument(
+        "--abrir-painel", action="store_true",
+        help="Abre o painel local no navegador padrão após a publicação bem-sucedida.",
     )
     for comando_parser in (
         inventario_parser,
@@ -985,6 +1046,16 @@ def main(argv: list[str] | None = None) -> int:
     validar_parser.add_argument("--psql", type=Path)
     argumentos = parser.parse_args(argv)
     try:
+        if argumentos.comando == "catalogar":
+            return executar_conhecimento(argumentos)
+        if argumentos.comando == "previa-retencao":
+            config = carregar_json(argumentos.config)
+            pasta = caminho_local(config.get("relatorios", "relatorios"))
+            candidatos = previa_retencao(pasta, argumentos.manter)
+            for arquivo in candidatos:
+                print(arquivo.name)
+            print(f"Simulação: {len(candidatos)} arquivos, {sum(a.stat().st_size for a in candidatos)} bytes. Nada excluído.")
+            return 0
         if argumentos.comando == "validar" and argumentos.baseline is not None:
             if argumentos.pasta is None:
                 raise ValueError("--baseline exige selecionar uma única pasta com --pasta.")
@@ -1028,12 +1099,13 @@ def main(argv: list[str] | None = None) -> int:
                         )
                     print(f"JSON: {item['relatorio_json']}")
                     print(f"CSV: {item['relatorio_csv']}")
-            return 2 if any(
-                item.get("situacao_leitura") == "FALHA"
-                for item in inventario["pastas"]
-                if argumentos.pasta is None
-                or item["microsservico"] == argumentos.pasta
-            ) else 0
+                    if item.get("painel_html"):
+                        print(f"Painel: {item['painel_html']}")
+            painel = publicar_painel(resultados_estruturais)
+            print(f"Painel atualizado: {painel}")
+            if argumentos.abrir_painel:
+                abrir_painel(painel)
+            return 0
 
         if argumentos.somente_governanca:
             resultados_governanca = _executar_governanca(

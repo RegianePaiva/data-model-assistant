@@ -1,0 +1,22 @@
+{
+    "padrao": "NAO_CLASSIFICADA",
+    "classificacoes": {
+        "cadastro": "NEGOCIO",
+        "espelho": "REPLICACAO",
+        "historico": "AUDITORIA",
+        "rascunho": "EM_ELABORACAO"
+    },
+    "perfis": {
+        "REPLICACAO": {"tecnicos": {"ts_sincronizacao": "timestamp"}},
+        "AUDITORIA": {"ids_tecnicos": ["id_evento"]}
+    },
+    "tabelas": {
+        "espelho.tb_item": {
+            "origem": "cadastro.tb_item",
+            "campos": {"id_item": "id_externo", "nm_item": "nm_item"},
+            "identificadores": ["id_externo"]
+        },
+        "historico.th_item": {"copiados": ["id_item"]},
+        "espelho.tb_controle": {"perfil": "NEGOCIO", "permitir_geracao": ["id_controle"]}
+    }
+}

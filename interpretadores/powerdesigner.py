@@ -272,9 +272,57 @@ def _extrair_checks(objeto: ET.Element, escopo: str) -> list[dict[str, Any]]:
     ]
 
 
+def _metodo_indice(indice: ET.Element, postgresql: bool) -> dict[str, Any]:
+    """Somente a leitura do XML pode atestar que não havia configuração."""
+    campos = [n for n in indice
+              if re.search(r"method|physical|extended|indextype|access|option|^using$", nome_tag(n), re.I)]
+    propriedades = [(nome_tag(n), n.text) for n in campos]
+    evidencia = {"propriedades_metodo": propriedades, "metodo_original": None,
+                 "metodo": None, "origem_metodo": "EXTRACAO_INCONCLUSIVA"}
+    if any(len(n) or n.get("Ref") for n in campos):
+        return evidencia
+    candidatos = []
+    for nome, valor in propriedades:
+        texto = (valor or "").strip()
+        if nome == "PhysicalOptions":
+            # Um WHERE pode conter literais com a palavra USING.
+            if re.fullmatch(r"(?:nulls\s+not\s+distinct\s*;?\s*)?(?:where\s+.+)?", texto, re.I | re.S):
+                if not texto:
+                    return evidencia
+                continue
+            match = re.match(r"using\s+([a-z_][a-z_0-9$]*)(?=\s|;|$)", texto, re.I)
+            if match and re.search(r"\busing\b", re.split(r"\bwhere\b", texto[match.end():], flags=re.I)[0], re.I):
+                return evidencia
+        elif nome in {"AccessMethod", "IndexMethod", "IndexAccessMethod"}:
+            match = re.fullmatch(r"([a-z_][a-z_0-9$]*)", texto, re.I)
+        elif nome == "ExtendedAttributesText":
+            # Propriedades estendidas podem trazer o tamanho antes do valor.
+            match = re.search(r"(?:^|,)(?:Index)?AccessMethod,(\d+)=([a-z_][a-z_0-9$]*)\s*$", texto, re.I)
+            if not match or int(match.group(1)) != len(match.group(2)):
+                return evidencia
+            candidatos.append(match.group(2))
+            continue
+        else:
+            return evidencia
+        if not match:
+            return evidencia
+        candidatos.append(match.group(1))
+    if candidatos:
+        if len({m.lower() for m in candidatos}) != 1:
+            return evidencia
+        evidencia.update(metodo_original=candidatos[0], metodo=candidatos[0].lower(),
+                         origem_metodo="EXPLICITO")
+    elif postgresql:
+        evidencia.update(metodo="btree", origem_metodo="PADRAO_POSTGRESQL")
+    else:
+        evidencia.update(origem_metodo="SEM_METODO_SGBD_NAO_CONFIRMADO")
+    return evidencia
+
+
 def _extrair_indices(
     tabela: ET.Element,
     colunas_por_id: dict[str, dict[str, Any]],
+    postgresql: bool = False,
 ) -> list[dict[str, Any]]:
     container = _filho(tabela, "Indexes")
     if container is None:
@@ -285,6 +333,7 @@ def _extrair_indices(
             continue
         refs: list[str] = []
         index_columns = _filho(indice, "IndexColumns")
+        completo = True
         if index_columns is not None:
             for item in index_columns:
                 if nome_tag(item) != "IndexColumn":
@@ -294,6 +343,8 @@ def _extrair_indices(
                     coluna_ref = recuperar_ref(item, "./{*}Elements/{*}Column")
                 if coluna_ref:
                     refs.append(coluna_ref)
+                if not colunas_por_id.get(coluna_ref, {}).get("codigo"):
+                    completo = False
         opcoes = _texto(indice, "PhysicalOptions")
         indices.append(
             {
@@ -307,7 +358,8 @@ def _extrair_indices(
                     colunas_por_id.get(ref, {}).get("codigo") for ref in refs
                 ],
                 "opcoes_fisicas": opcoes,
-                "definicao_disponivel": bool(refs),
+                **_metodo_indice(indice, postgresql),
+                "definicao_disponivel": bool(refs) and completo,
             }
         )
     return indices
@@ -396,7 +448,13 @@ def ler_modelo(arquivo_pdm: str | Path) -> dict[str, Any]:
         (objeto for objeto in raiz.iter() if nome_tag(objeto) == "Model"),
         None,
     )
+    dbms = raiz.find(".//{*}DBMS/{*}Shortcut")
+    if dbms is not None and dbms.get("Ref"):
+        dbms = objetos_por_id.get(dbms.get("Ref"))
+    sgbd = (_texto(dbms, "Name") or _texto(dbms, "Code")) if dbms is not None else None
+    postgresql = bool(re.match(r"^\s*PostgreSQL\b", sgbd or "", re.I))
     catalogo: dict[str, Any] = {
+        "sgbd": sgbd,
         "arquivo_origem": caminho.name,
         "ferramenta": "PowerDesigner",
         "model_object_id": (
@@ -462,7 +520,7 @@ def ler_modelo(arquivo_pdm: str | Path) -> dict[str, Any]:
             "chave_primaria": recuperar_pk(objeto, atributos),
             "chaves_unicas": [],
             "checks": _extrair_checks(objeto, "tabela"),
-            "indices": _extrair_indices(objeto, colunas_por_id),
+            "indices": _extrair_indices(objeto, colunas_por_id, postgresql),
         }
         keys_container = _filho(objeto, "Keys")
         primary_ref = recuperar_ref(objeto, "./{*}PrimaryKey/{*}Key")
